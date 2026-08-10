@@ -130,6 +130,49 @@ as unverified in `baseline.md` §10 during discovery, not a new gap introduced n
 
 ---
 
+**Decision:** Write characterization tests for `bookings`, `reschedules`, and
+`corporate-bookings` against the *current* implementation before starting P1-1's extraction, and
+fix a test's fixture (not the application) when a test's assumption about "how full is a class"
+turned out to be wrong.
+
+**Context:** `refactoring-plan.md` P0-3 requires characterization tests as a prerequisite for the
+higher-risk P1-1 extraction. Writing the corporate-bookings full-class test initially assumed
+personal and corporate bookings share one capacity count for the same class; the test failed
+(a corporate booking succeeded as `"booked"` instead of waitlisting) because that assumption was
+wrong — `corporateBookings.book`'s fullness check only ever counts `corporateBookings` rows (see
+`src/server/routers/corporate-bookings.ts:131-141`).
+
+**Options:**
+1. "Fix" the application so personal and corporate bookings share one capacity count, since that
+   seems like the more obviously-correct behavior for a real gym's physical capacity.
+2. Fix the test's fixture to match the application's actual, current behavior, and document the
+   finding rather than silently correcting it.
+
+**Chosen approach:** Option 2.
+
+**Reason:** The task's non-negotiable rule is explicit: do not change booking or corporate
+booking semantics, and characterization tests exist specifically to *pin down* current behavior,
+not to *improve* it opportunistically the moment something looks questionable. Whether shared
+capacity is the "right" design is a genuine product question (maybe corporate seats are meant to
+be a separate allocation on purpose) that this task is not positioned to answer unilaterally —
+exactly the same reasoning already applied to the kiosk-eligibility finding during discovery.
+
+**Trade-offs:** The current app's actual capacity ceiling for a class can be one seat higher than
+`classes.capacity` implies, if both a personal and a corporate booking confirm against it. This
+is now documented, not hidden, but it is not fixed.
+
+**Behavior impact:** None — no application code changed as a result of this finding.
+
+**Tests:** `src/server/routers/__tests__/bookings.test.ts` (17), `reschedules.test.ts` (6),
+`corporate-bookings.test.ts` (10, including one test — "does not count a personal (member)
+booking toward corporate capacity for the same class" — added specifically to pin down this
+finding going forward) — 33 new tests, all passing, plus the 4 from P0-1's `auth.test.ts` and 1
+harness smoke test: 37 total. See `documents/testing-strategy.md` §0 for the full breakdown.
+
+**Rollback:** N/A — test-only, no application code changed.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 

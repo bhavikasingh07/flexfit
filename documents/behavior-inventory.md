@@ -399,6 +399,30 @@ side-by-side flow. Key differences from the member flow, all confirmed from sour
   domain's runtime behavior has been exercised live** — entirely **NEEDS MANUAL VERIFICATION**
   before or during refactor.
 
+**Update (implementation phase, characterization testing):** confirmed live via
+`src/server/routers/__tests__/corporate-bookings.test.ts` — the domain now has direct test
+coverage, upgrading its status from "needs manual verification" to
+**CONFIRMED BY TEST** for `book`/`cancel`/waitlist-promotion. Writing that coverage surfaced one
+previously-undocumented finding:
+
+- **Personal and corporate bookings do not share one capacity pool for the same class.**
+  `bookings.book`'s fullness check counts `bookings` rows with `status = 'booked'`;
+  `corporateBookings.book`'s fullness check
+  (`src/server/routers/corporate-bookings.ts:131-141`) independently counts
+  `corporateBookings` rows with `status = 'booked'` — the two counts are never combined. A class
+  with `capacity = 1` can therefore end up with one confirmed personal booking **and** one
+  confirmed corporate booking simultaneously, i.e. two people confirmed into a room built for
+  one. Reproduced directly:
+  `corporate-bookings.test.ts` → "does not count a personal (member) booking toward corporate
+  capacity for the same class" — a personal booking fills the only seat, and a corporate booking
+  for the same class still succeeds as `"booked"` rather than being waitlisted.
+- This is now the **fourth** inconsistent definition of "how full is a class" in the codebase
+  (see `refactoring-candidates.md` #7, which previously documented three). It is preserved as-is
+  per the task's behavior-preservation mandate — it is not clear from the code whether this is a
+  deliberate design (corporate seats reserved separately from public capacity) or an oversight,
+  and closing it would be a genuine, product-visible capacity-semantics change, not a
+  refactor-safe cleanup.
+
 ---
 
 ## NOTIFICATIONS

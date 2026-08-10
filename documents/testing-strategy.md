@@ -1,5 +1,49 @@
 # Testing Strategy — FlexFit Studio
 
+## 0. Implementation-phase update: tests actually added
+
+This section reflects what was actually built during implementation; §1-7 below are the original
+discovery-phase analysis and are left intact as a record of the starting state.
+
+**Harness** (`src/server/routers/__tests__/`):
+- `vitest.config.ts` (repo root) — declares the `@` → `./src` alias Vitest needs (it does not
+  read `tsconfig.json`'s `paths` on its own; discovered as a blocker on the first test run).
+- `test-db.ts` — copies the real, already-migrated `flexfit.db` to a throwaway temp file per test
+  (so schema always matches `src/db/schema.ts` exactly, no hand-written DDL to drift), then wipes
+  all seeded rows so each test brings deterministic fixtures instead of depending on `seed.ts`'s
+  layout. Cleanup is best-effort (Windows can briefly hold the native libsql file handle after
+  `close()`; a failed temp-file delete no longer fails an otherwise-passing test).
+- `test-caller.ts` — builds `appRouter.createCaller({ db, user, token })` directly, bypassing
+  `createContext()`'s cookie-reading (which needs a real Next.js request). This works for every
+  router except `auth.login`/`auth.logout`, which call `next/headers`'s `cookies()` directly and
+  are untestable through this harness without mocking `next/headers` (not currently mocked — a
+  known, documented gap, not a silent omission).
+- `fixtures.ts` — minimal builders (`makeUser`, `makePlan`, `makeMembership`, `makeClass`,
+  `makeBooking`, `makeCompany`, `linkCompanyMember`) plus `isoDaysFromNow`/`isoHoursFromNow`
+  helpers for precise boundary-condition test data.
+
+**Test files and counts (all passing as of this update):**
+
+| File | Tests | Covers |
+|---|---|---|
+| `smoke.test.ts` | 1 | `@` alias resolves under Vitest (regression guard for the harness itself) |
+| `auth.test.ts` | 3 | P0-1: `auth.me` sanitization (no `passwordHash`, all legitimate fields present, `null` when signed out) |
+| `bookings.test.ts` | 17 | Successful booking + credit deduction, insufficient credits, no/expired membership, duplicate booking, full-class waitlisting without charge, unlimited-membership non-deduction, cancelled/started-class rejection, refund at/inside the 12h window, waitlist never refunded, FIFO waitlist promotion, no promotion on waitlisted-cancel, ownership/staff authorization, double-cancel rejection |
+| `reschedules.test.ts` | 6 | Same-class-name move with credit carryover, 4h cutoff rejection, cross-class-name rejection, cancelled-destination rejection, waitlist-on-full-destination, ownership rejection |
+| `corporate-bookings.test.ts` | 10 | Pool debit on booking, unlinked/inactive-company rejection, insufficient-pool rejection, full-class waitlisting, 24h window refund/no-refund (including the 12-24h band that differs from the personal 12h rule), FIFO promotion against the pool, ownership rejection, **and the newly-discovered personal/corporate independent-capacity finding** (see below) |
+
+**Total: 37 tests, all passing**, run via `pnpm exec vitest run` (or the whole suite via
+`npx vitest run`).
+
+**Finding surfaced while writing these tests (not assumed, not from discovery — found by writing
+a test and watching it fail against real code):** `corporateBookings.book`'s fullness check counts
+only `corporateBookings` rows, never `bookings` rows, for the same class — the two systems do not
+share one capacity pool. First attempt at a "class is full" fixture (a personal booking) didn't
+make the corporate booking waitlist, which is what led to discovering this. Documented in
+`documents/behavior-inventory.md` ("CORPORATE") and `documents/refactoring-candidates.md` #7, and
+preserved as-is (not "fixed") per the task's behavior-preservation mandate — closing it would be a
+product-visible capacity-semantics change, not a refactor.
+
 ## 1. Current state (verified this session)
 
 | Check | Result |

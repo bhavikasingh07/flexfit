@@ -197,35 +197,49 @@ file location.
 
 ---
 
-## #7 — Three inconsistent definitions of "how full is a class"
+## #7 — Four inconsistent definitions of "how full is a class"
 
 - **Current location:** `src/server/routers/classes.ts:36-40` (`booked` subquery,
   `status = 'booked'`), `src/server/routers/admin.ts:72-76` (`classUtilisation`'s `booked`
   subquery, `status in ('booked','attended')`), `src/server/routers/bookings.ts:127-132`
-  (`book`'s own capacity count, `status = 'booked'`)
-- **Current responsibility:** determine class capacity/fullness for three different purposes
-  (public listing, admin utilisation reporting, booking-time capacity enforcement)
-- **Problem:** these are three independently-written implementations of what is conceptually one
-  question, and two of the three definitions genuinely disagree (whether a completed/`attended`
-  booking counts toward "fullness"). `classes.list` and `bookings.book` happen to agree with each
-  other today (both `status = 'booked'` only), but `admin.classUtilisation` reports a different
-  number for the same class if any bookings have already flipped to `attended` (e.g. for a class
-  that already started and had some check-ins recorded).
-- **Why it matters:** this isn't necessarily a bug — utilisation reporting *arguably should*
-  count attended sessions differently from live-capacity enforcement — but because it was never a
-  deliberate, named decision, a future reader has no way to tell "intentional divergence" from
-  "someone forgot to keep these in sync." That ambiguity is the actual problem.
-- **Proposed improvement:** name the two concepts explicitly (e.g. `liveCapacityCount` — booked
-  only, used for enforcement/listing — vs. `historicalUtilisationCount` — booked+attended, used
-  for reporting) as two distinct, shared query helpers, so the divergence is a documented,
-  intentional design decision rather than an accidental one.
-- **Risk:** low — this is a naming/extraction change, not a behavior change, as long as each call
-  site is mapped to the helper that reproduces its *current* filter exactly.
+  (`book`'s own capacity count, `status = 'booked'` against the `bookings` table),
+  `src/server/routers/corporate-bookings.ts:131-141` (`book`'s own capacity count,
+  `status = 'booked'` against the **separate** `corporateBookings` table)
+- **Current responsibility:** determine class capacity/fullness for four different purposes
+  (public listing, admin utilisation reporting, personal booking-time enforcement, corporate
+  booking-time enforcement)
+- **Problem:** these are four independently-written implementations of what is conceptually one
+  question. Two disagreements exist: (a) `admin.classUtilisation` counts `attended` bookings
+  toward fullness, the others don't; (b) **personal and corporate bookings are counted against
+  two entirely separate tables and never combined** — confirmed by a characterization test added
+  during implementation (`src/server/routers/__tests__/corporate-bookings.test.ts`, "does not
+  count a personal (member) booking toward corporate capacity for the same class"): a
+  `capacity = 1` class can end up with one confirmed personal booking **and** one confirmed
+  corporate booking simultaneously. See `documents/behavior-inventory.md` ("CORPORATE") for the
+  full writeup of this specific finding.
+- **Why it matters:** the utilisation-reporting divergence (a) isn't necessarily a bug —
+  utilisation reporting *arguably should* count attended sessions differently from live-capacity
+  enforcement. The personal/corporate divergence (b) is more consequential: it means the studio's
+  *actual* physical capacity for a class can be exceeded by design of the current code, which is
+  either a deliberate "corporate seats are a separate allocation" policy or an oversight — the
+  code gives no signal either way.
+- **Proposed improvement:** name the concepts explicitly (e.g. `liveCapacityCount` — booked only,
+  used for enforcement/listing — vs. `historicalUtilisationCount` — booked+attended, used for
+  reporting) as distinct, shared query helpers, so divergence (a) becomes a documented,
+  intentional design decision. For divergence (b), **do not merge the two counts** without an
+  explicit product decision — this was evaluated during the P1-4 implementation step and
+  deliberately deferred; see `documents/refactoring-decisions.md` for the specific decision
+  record once P1-4 is implemented.
+- **Risk:** low for (a) — a naming/extraction change, not a behavior change, as long as each call
+  site is mapped to the helper that reproduces its *current* filter exactly. Any change to (b)
+  would be a genuine, product-visible capacity-semantics change, explicitly out of scope for a
+  behavior-preserving refactor per the task's non-negotiable rule.
 - **Expected benefit:** removes ambiguity for future maintainers; makes the next person who
-  touches capacity logic aware there are two legitimate concepts, not one.
-- **Verification strategy:** for each of the three call sites, confirm the extracted helper
-  produces byte-identical output to the current inline subquery against the same seed data
-  (all three can be spot-checked against the live `flexfit.db` used in this discovery).
+  touches capacity logic aware there are (at least) two legitimate "fullness" concepts and one
+  cross-system gap that needs a product owner's call, not a developer's guess.
+- **Verification strategy:** for each of the four call sites, confirm any extracted helper
+  produces byte-identical output to the current inline query, backed by the characterization
+  tests in `src/server/routers/__tests__/bookings.test.ts` and `corporate-bookings.test.ts`.
 
 ---
 

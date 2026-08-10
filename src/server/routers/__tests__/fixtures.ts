@@ -12,6 +12,10 @@ export function isoDaysFromNow(days: number): string {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
+export function isoHoursFromNow(hours: number): string {
+  return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+}
+
 export function dateOnlyDaysFromNow(days: number): string {
   return isoDaysFromNow(days).slice(0, 10);
 }

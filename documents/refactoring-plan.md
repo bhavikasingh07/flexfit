@@ -20,7 +20,7 @@ verification once implementation concludes.
 |---|---|
 | P0-1: Fix `auth.me` passwordHash leak | ✅ Done |
 | P0-2: Fix Schedule/RescheduleModal unstable query-key | ✅ Done |
-| P0-3: Booking/cancellation characterization tests | ⏳ Pending |
+| P0-3: Booking/cancellation characterization tests | ✅ Done (37 tests) |
 | P1-1: Extract shared booking domain logic | ⏳ Pending |
 | P1-2: Transaction safety | ⏳ Pending |
 | P1-3: `trainerProcedure` middleware | ⏳ Pending |
