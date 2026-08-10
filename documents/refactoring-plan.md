@@ -10,6 +10,27 @@ is independently shippable and independently revertible.
 tests, verified instead by `tsc --noEmit` and manual smoke-check, since TypeScript already catches
 call-site breakage for pure reorganization.
 
+## Implementation status
+
+Updated live during the implementation phase. See `documents/refactoring-decisions.md` for the
+reasoning behind each completed item and `documents/final-verification.md` for end-to-end
+verification once implementation concludes.
+
+| Item | Status |
+|---|---|
+| P0-1: Fix `auth.me` passwordHash leak | ✅ Done |
+| P0-2: Fix Schedule/RescheduleModal unstable query-key | ⏳ In progress |
+| P0-3: Booking/cancellation characterization tests | ⏳ Pending |
+| P1-1: Extract shared booking domain logic | ⏳ Pending |
+| P1-2: Transaction safety | ⏳ Pending |
+| P1-3: `trainerProcedure` middleware | ⏳ Pending |
+| P1-4: Unify capacity counting | ⏳ Pending |
+| P1-5: Split `admin.ts` God router | ⏳ Pending |
+| P1-6: Shared `RequireRole` frontend component | ⏳ Pending |
+| P1-7: Deduplicate reschedule validation | ⏳ Pending |
+| P1-8: Frontend component extraction | ⏳ Pending |
+| P2: Optional cleanup | ⏳ Pending |
+
 ---
 
 ## P0 — Critical correctness / security / architecture issues

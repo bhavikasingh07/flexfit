@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq, like, or, sql } from "drizzle-orm";
 import { users, memberships, membershipPlans, bookings } from "@/db/schema";
+import { sanitizeUser } from "../domain/users";
 import { router, protectedProcedure, staffProcedure, adminProcedure } from "../trpc";
 
 export const membersRouter = router({
@@ -105,8 +106,7 @@ export const membersRouter = router({
         .where(eq(memberships.userId, user.id))
         .orderBy(desc(memberships.startDate));
 
-      const { passwordHash: _omit, ...safe } = user;
-      return { ...safe, memberships: history };
+      return { ...sanitizeUser(user), memberships: history };
     }),
 
   setActive: adminProcedure

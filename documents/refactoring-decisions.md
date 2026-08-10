@@ -8,6 +8,55 @@ has occurred yet.
 
 ---
 
+## Implementation-phase decisions
+
+**Decision:** Fix the `auth.me` `passwordHash` leak by introducing one shared `sanitizeUser()`
+helper, used by both `auth.me` and `members.byId`.
+
+**Context:** Discovery (`refactoring-candidates.md` #2) confirmed `auth.me`
+(`src/server/routers/auth.ts:18`) returned the full `users` row, including `passwordHash`, on
+every authenticated page load. `members.byId` (`src/server/routers/members.ts`) already stripped
+`passwordHash` via an inline destructure, proving the omission in `auth.ts` was accidental, not
+deliberate.
+
+**Options:**
+1. Fix `auth.ts` only, inline (`const { passwordHash, ...safe } = ctx.user; return safe;`),
+   leaving `members.ts`'s independent inline destructure as-is.
+2. Introduce one shared `sanitizeUser()` helper and use it in both places, removing the
+   duplicate inline logic in `members.ts` at the same time.
+
+**Chosen approach:** Option 2 — created `src/server/domain/users.ts` exporting
+`sanitizeUser(user: User): PublicUser` (an `Omit<User, "passwordHash">`), used it in
+`auth.ts:18` and replaced `members.ts`'s inline destructure with a call to the same helper.
+
+**Reason:** Two independent implementations of "how to make a user row safe to return" is exactly
+how this bug happened in the first place — one call site had the safeguard, the other didn't.
+Centralizing it removes the possibility of a third call site forgetting it in the future, and
+this is also the first, smallest piece of the `src/server/domain/` layer that P1-1 will build out
+further, so it establishes the directory's convention early.
+
+**Trade-offs:** None meaningful — this is a pure narrowing of one query's response shape with an
+extra one-file indirection.
+
+**Behavior impact:** `auth.me`'s response body no longer contains a `passwordHash` field.
+Confirmed via grep that no frontend code reads it. No other field changed. `members.byId`'s
+response shape is byte-identical to before (same fields, same values), just produced via the
+shared helper instead of an inline destructure.
+
+**Tests:** `src/server/routers/__tests__/auth.test.ts` — three tests: `auth.me` returns `null`
+when signed out, `auth.me`'s response has no `passwordHash` key when signed in, and every field
+the frontend actually consumes (`id`, `email`, `name`, `phone`, `role`, `active`) is still
+present. All three pass against a temp copy of the real schema (see
+`src/server/routers/__tests__/test-db.ts`). Additionally verified live against the running dev
+server: logged in as `rahul.k@example.com`, confirmed `auth.me`'s raw JSON response no longer
+contains `passwordHash`, confirmed `members.profile` (the dashboard's query) still returns the
+correct membership/booking summary, and confirmed `auth.logout` still deletes the session
+(`auth.me` returns `null` immediately after logout).
+
+**Rollback:** `git revert` the single commit; no schema or data changes involved.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 
