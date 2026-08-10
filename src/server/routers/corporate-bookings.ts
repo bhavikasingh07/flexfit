@@ -22,7 +22,10 @@ import {
 export { CORPORATE_FREE_CANCELLATION_HOURS };
 
 async function getCompanyForMember(
-  db: typeof import("@/db").db,
+  // Accepts either the top-level db handle or a transaction handle from
+  // db.transaction(async (tx) => ...) — both expose the same
+  // select/insert/update/delete query-building API used here.
+  db: typeof import("@/db").db | Parameters<Parameters<typeof import("@/db").db.transaction>[0]>[0],
   userId: number,
 ) {
   return db
@@ -71,192 +74,201 @@ export const corporateBookingsRouter = router({
   book: protectedProcedure
     .input(z.object({ classId: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      const cls = await ctx.db
-        .select()
-        .from(classes)
-        .where(eq(classes.id, input.classId))
-        .get();
+      // See bookings.book's equivalent comment: atomic to close the
+      // capacity-check race between concurrent requests.
+      return ctx.db.transaction(async (tx) => {
+        const cls = await tx
+          .select()
+          .from(classes)
+          .where(eq(classes.id, input.classId))
+          .get();
 
-      if (!cls) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Class not found." });
-      }
-      assertClassIsBookable(cls);
+        if (!cls) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Class not found." });
+        }
+        assertClassIsBookable(cls);
 
-      const existing = await ctx.db
-        .select()
-        .from(corporateBookings)
-        .where(
-          and(
-            eq(corporateBookings.classId, cls.id),
-            eq(corporateBookings.userId, ctx.user.id),
-            inArray(corporateBookings.status, ["booked", "waitlisted"]),
-          ),
-        )
-        .get();
+        const existing = await tx
+          .select()
+          .from(corporateBookings)
+          .where(
+            and(
+              eq(corporateBookings.classId, cls.id),
+              eq(corporateBookings.userId, ctx.user.id),
+              inArray(corporateBookings.status, ["booked", "waitlisted"]),
+            ),
+          )
+          .get();
 
-      if (existing) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "You are already on the list for this class.",
+        if (existing) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "You are already on the list for this class.",
+          });
+        }
+
+        const companyRow = await getCompanyForMember(tx, ctx.user.id);
+        if (!companyRow) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "You are not linked to an active company.",
+          });
+        }
+
+        const company = companyRow.companies;
+        if (company.creditPoolBalance < cls.creditCost) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Your company does not have enough credits.",
+          });
+        }
+
+        const [{ count }] = await tx
+          .select({ count: sql<number>`count(*)` })
+          .from(corporateBookings)
+          .where(
+            and(
+              eq(corporateBookings.classId, cls.id),
+              eq(corporateBookings.status, "booked"),
+            ),
+          );
+
+        const { status, creditsUsed } = resolveBookingOutcome({
+          capacity: cls.capacity,
+          currentBookedCount: Number(count),
+          creditCost: cls.creditCost,
         });
-      }
 
-      const companyRow = await getCompanyForMember(ctx.db, ctx.user.id);
-      if (!companyRow) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "You are not linked to an active company.",
-        });
-      }
-
-      const company = companyRow.companies;
-      if (company.creditPoolBalance < cls.creditCost) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Your company does not have enough credits.",
-        });
-      }
-
-      const [{ count }] = await ctx.db
-        .select({ count: sql<number>`count(*)` })
-        .from(corporateBookings)
-        .where(
-          and(
-            eq(corporateBookings.classId, cls.id),
-            eq(corporateBookings.status, "booked"),
-          ),
-        );
-
-      const { status, creditsUsed } = resolveBookingOutcome({
-        capacity: cls.capacity,
-        currentBookedCount: Number(count),
-        creditCost: cls.creditCost,
-      });
-
-      const created = await ctx.db
-        .insert(corporateBookings)
-        .values({
-          classId: cls.id,
-          userId: ctx.user.id,
-          companyId: company.id,
-          status,
-          creditsUsed,
-        })
-        .returning()
-        .get();
-
-      if (status === "booked") {
-        await ctx.db
-          .update(companies)
-          .set({
-            creditPoolBalance: company.creditPoolBalance - cls.creditCost,
+        const created = await tx
+          .insert(corporateBookings)
+          .values({
+            classId: cls.id,
+            userId: ctx.user.id,
+            companyId: company.id,
+            status,
+            creditsUsed,
           })
-          .where(eq(companies.id, company.id));
-      }
+          .returning()
+          .get();
 
-      return created;
+        if (status === "booked") {
+          await tx
+            .update(companies)
+            .set({
+              creditPoolBalance: company.creditPoolBalance - cls.creditCost,
+            })
+            .where(eq(companies.id, company.id));
+        }
+
+        return created;
+      });
     }),
 
   cancel: protectedProcedure
     .input(z.object({ bookingId: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      const row = await ctx.db
-        .select({ booking: corporateBookings, cls: classes })
-        .from(corporateBookings)
-        .innerJoin(classes, eq(corporateBookings.classId, classes.id))
-        .where(eq(corporateBookings.id, input.bookingId))
-        .get();
-
-      if (!row) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found." });
-      }
-
-      const isOwner = row.booking.userId === ctx.user.id;
-      const isStaff = ctx.user.role === "admin" || ctx.user.role === "trainer";
-      if (!isOwner && !isStaff) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "You cannot cancel this booking.",
-        });
-      }
-
-      if (row.booking.status !== "booked" && row.booking.status !== "waitlisted") {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This booking is no longer active.",
-        });
-      }
-
-      const refundable = isCancellationRefundable({
-        classStartsAt: row.cls.startsAt,
-        creditsUsed: row.booking.creditsUsed,
-        freeCancellationHours: CORPORATE_FREE_CANCELLATION_HOURS,
-      });
-
-      await ctx.db
-        .update(corporateBookings)
-        .set({ status: "cancelled", cancelledAt: new Date().toISOString() })
-        .where(eq(corporateBookings.id, row.booking.id));
-
-      if (refundable) {
-        const company = await ctx.db
-          .select()
-          .from(companies)
-          .where(eq(companies.id, row.booking.companyId))
-          .get();
-
-        if (company) {
-          await ctx.db
-            .update(companies)
-            .set({
-              creditPoolBalance:
-                company.creditPoolBalance + row.booking.creditsUsed,
-            })
-            .where(eq(companies.id, company.id));
-        }
-      }
-
-      // Freeing a confirmed spot promotes the member who has waited longest.
-      if (row.booking.status === "booked") {
-        const next = await ctx.db
-          .select()
+      // See bookings.cancel's equivalent comment: atomic so a concurrent
+      // cancellation on the same class can't promote the same waitlisted
+      // booking twice.
+      return ctx.db.transaction(async (tx) => {
+        const row = await tx
+          .select({ booking: corporateBookings, cls: classes })
           .from(corporateBookings)
-          .where(
-            and(
-              eq(corporateBookings.classId, row.cls.id),
-              eq(corporateBookings.status, "waitlisted"),
-            ),
-          )
-          .orderBy(asc(corporateBookings.bookedAt))
+          .innerJoin(classes, eq(corporateBookings.classId, classes.id))
+          .where(eq(corporateBookings.id, input.bookingId))
           .get();
 
-        if (next) {
-          await ctx.db
-            .update(corporateBookings)
-            .set({ status: "booked", creditsUsed: row.cls.creditCost })
-            .where(eq(corporateBookings.id, next.id));
+        if (!row) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found." });
+        }
 
-          const company = await ctx.db
+        const isOwner = row.booking.userId === ctx.user.id;
+        const isStaff = ctx.user.role === "admin" || ctx.user.role === "trainer";
+        if (!isOwner && !isStaff) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "You cannot cancel this booking.",
+          });
+        }
+
+        if (row.booking.status !== "booked" && row.booking.status !== "waitlisted") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "This booking is no longer active.",
+          });
+        }
+
+        const refundable = isCancellationRefundable({
+          classStartsAt: row.cls.startsAt,
+          creditsUsed: row.booking.creditsUsed,
+          freeCancellationHours: CORPORATE_FREE_CANCELLATION_HOURS,
+        });
+
+        await tx
+          .update(corporateBookings)
+          .set({ status: "cancelled", cancelledAt: new Date().toISOString() })
+          .where(eq(corporateBookings.id, row.booking.id));
+
+        if (refundable) {
+          const company = await tx
             .select()
             .from(companies)
-            .where(eq(companies.id, next.companyId))
+            .where(eq(companies.id, row.booking.companyId))
             .get();
 
-          if (company && company.creditPoolBalance >= row.cls.creditCost) {
-            await ctx.db
+          if (company) {
+            await tx
               .update(companies)
               .set({
-                creditPoolBalance: Math.max(
-                  0,
-                  company.creditPoolBalance - row.cls.creditCost,
-                ),
+                creditPoolBalance:
+                  company.creditPoolBalance + row.booking.creditsUsed,
               })
               .where(eq(companies.id, company.id));
           }
         }
-      }
 
-      return { ok: true, refunded: refundable };
+        // Freeing a confirmed spot promotes the member who has waited longest.
+        if (row.booking.status === "booked") {
+          const next = await tx
+            .select()
+            .from(corporateBookings)
+            .where(
+              and(
+                eq(corporateBookings.classId, row.cls.id),
+                eq(corporateBookings.status, "waitlisted"),
+              ),
+            )
+            .orderBy(asc(corporateBookings.bookedAt))
+            .get();
+
+          if (next) {
+            await tx
+              .update(corporateBookings)
+              .set({ status: "booked", creditsUsed: row.cls.creditCost })
+              .where(eq(corporateBookings.id, next.id));
+
+            const company = await tx
+              .select()
+              .from(companies)
+              .where(eq(companies.id, next.companyId))
+              .get();
+
+            if (company && company.creditPoolBalance >= row.cls.creditCost) {
+              await tx
+                .update(companies)
+                .set({
+                  creditPoolBalance: Math.max(
+                    0,
+                    company.creditPoolBalance - row.cls.creditCost,
+                  ),
+                })
+                .where(eq(companies.id, company.id));
+            }
+          }
+        }
+
+        return { ok: true, refunded: refundable };
+      });
     }),
 
   markAttended: staffProcedure

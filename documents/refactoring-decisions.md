@@ -266,6 +266,67 @@ routers half-migrated.
 
 ---
 
+**Decision:** Wrap `bookings.book`, `bookings.cancel`, `corporateBookings.book`, and
+`corporateBookings.cancel` in `ctx.db.transaction(async (tx) => {...})`.
+
+**Context:** `database-notes.md` §8 and `refactoring-plan.md` P0-3 (renumbered P1-2 per the
+implementation instructions) flagged that these four procedures each perform 2-4 sequential,
+unwrapped read/write round-trips — a capacity check followed by an insert, or a cancellation
+followed by a refund followed by a waitlist promotion — with no transaction boundary. Two
+concurrent requests against the same class could both read "not full" before either writes,
+producing a confirmed booking count above capacity; two concurrent cancellations could both read
+the same oldest waitlisted booking and both attempt to promote it.
+
+**Options:**
+1. Leave as-is — the seed/demo traffic profile is low-concurrency, so the race is unlikely to
+   surface in practice.
+2. Wrap each procedure's full body in a single `db.transaction()`.
+
+**Chosen approach:** Option 2.
+
+**Reason:** This is a real correctness gap, not a hypothetical one, and SQLite's single-writer
+locking model (the app's `journal_mode` is `delete`, not WAL) means wrapping in a transaction
+gives genuine serialization for free — concurrent writer transactions queue rather than
+interleave. The task's instructions explicitly called this out as a P1-2 item to address, "if the
+existing database/library supports appropriate transactions" — `drizzle-orm/libsql`'s
+`LibSQLDatabase.transaction(async (tx) => ...)` does, natively, no new dependency required.
+
+**Implementation notes:** Every `ctx.db.*` call inside the wrapped procedure body was changed to
+`tx.*` (the transaction handle), including calls that go through
+`activeMembershipFor`/`getCompanyForMember` — both helpers' `db` parameter type was widened from
+`typeof AppDb` to `typeof AppDb | Parameters<Parameters<typeof AppDb.transaction>[0]>[0]` so they
+accept either the top-level handle or a transaction handle, since both expose the same
+select/insert/update/delete query-building surface. A thrown `TRPCError` partway through a
+transaction callback aborts and rolls back the transaction (Drizzle's documented behavior) before
+the error propagates to the caller — this exactly matches the pre-existing behavior of "if a
+validation check fails, nothing has been written yet," since in the original code every validation
+check already ran before any write statement; the transaction boundary doesn't change *when*
+writes happen relative to checks, only makes the writes atomic with each other.
+
+**Trade-offs:** None observed. The transaction scope is the entire procedure body (reads and
+writes together), which is broader than "wrap just the final writes" but is necessary — the
+capacity count read must be inside the same transaction as the insert it gates, or the race isn't
+actually closed.
+
+**Behavior impact:** None intended for single-request behavior (every characterization test from
+P0-3 passed unchanged). The intended, *new* effect is exclusively under concurrency: two
+simultaneous requests against the same class now serialize instead of racing. This was not
+independently verified with an actual concurrent-request test (see Tests below) — flagged as a
+manual-verification gap, not asserted as proven.
+
+**Tests:** All 37 characterization tests pass unchanged. A true concurrency test (firing two
+`book` calls at literally the same class simultaneously and asserting only one confirms) was
+judged out of scope for this pass — Vitest's default single-threaded test execution against a
+single SQLite connection makes a meaningful concurrency test awkward to construct reliably without
+more test-infrastructure investment than this item's risk level justified. Documented as an item
+for `documents/testing-strategy.md` if this ever needs stronger proof.
+
+**Rollback:** Revert `bookings.ts` and `corporate-bookings.ts`'s transaction wrapping independently
+of `booking-lifecycle.ts`'s widened `Queryable` type (the type widening is backwards compatible on
+its own and doesn't need to be reverted even if the transaction wrapping were).
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 

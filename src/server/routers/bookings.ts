@@ -48,186 +48,199 @@ export const bookingsRouter = router({
   book: protectedProcedure
     .input(z.object({ classId: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      const cls = await ctx.db
-        .select()
-        .from(classes)
-        .where(eq(classes.id, input.classId))
-        .get();
+      // Wrapped in a transaction: the capacity check (count booked seats)
+      // and the resulting insert must be atomic, or two concurrent
+      // requests could both read "not full" and both confirm, exceeding
+      // capacity. SQLite serializes writer transactions, so this closes
+      // that race without changing any single-request's outcome.
+      return ctx.db.transaction(async (tx) => {
+        const cls = await tx
+          .select()
+          .from(classes)
+          .where(eq(classes.id, input.classId))
+          .get();
 
-      if (!cls) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Class not found." });
-      }
-      assertClassIsBookable(cls);
+        if (!cls) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Class not found." });
+        }
+        assertClassIsBookable(cls);
 
-      const existing = await ctx.db
-        .select()
-        .from(bookings)
-        .where(
-          and(
-            eq(bookings.classId, cls.id),
-            eq(bookings.userId, ctx.user.id),
-            inArray(bookings.status, ["booked", "waitlisted"]),
-          ),
-        )
-        .get();
+        const existing = await tx
+          .select()
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.classId, cls.id),
+              eq(bookings.userId, ctx.user.id),
+              inArray(bookings.status, ["booked", "waitlisted"]),
+            ),
+          )
+          .get();
 
-      if (existing) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "You are already on the list for this class.",
+        if (existing) {
+          throw new TRPCError({
+            code: "CONFLICT",
+            message: "You are already on the list for this class.",
+          });
+        }
+
+        const membership = await activeMembershipFor(tx, ctx.user.id);
+        if (!membership) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "An active membership is required to book classes.",
+          });
+        }
+
+        const unlimited = membership.creditsRemaining >= UNLIMITED_CREDITS;
+        if (!unlimited && membership.creditsRemaining < cls.creditCost) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "Not enough class credits remaining.",
+          });
+        }
+
+        const [{ count }] = await tx
+          .select({ count: sql<number>`count(*)` })
+          .from(bookings)
+          .where(
+            and(eq(bookings.classId, cls.id), eq(bookings.status, "booked")),
+          );
+
+        const { status, creditsUsed } = resolveBookingOutcome({
+          capacity: cls.capacity,
+          currentBookedCount: Number(count),
+          creditCost: cls.creditCost,
         });
-      }
 
-      const membership = await activeMembershipFor(ctx.db, ctx.user.id);
-      if (!membership) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "An active membership is required to book classes.",
-        });
-      }
+        const created = await tx
+          .insert(bookings)
+          .values({
+            classId: cls.id,
+            userId: ctx.user.id,
+            membershipId: membership.id,
+            status,
+            creditsUsed,
+          })
+          .returning()
+          .get();
 
-      const unlimited = membership.creditsRemaining >= UNLIMITED_CREDITS;
-      if (!unlimited && membership.creditsRemaining < cls.creditCost) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Not enough class credits remaining.",
-        });
-      }
+        if (status === "booked" && !unlimited) {
+          await tx
+            .update(memberships)
+            .set({ creditsRemaining: membership.creditsRemaining - cls.creditCost })
+            .where(eq(memberships.id, membership.id));
+        }
 
-      const [{ count }] = await ctx.db
-        .select({ count: sql<number>`count(*)` })
-        .from(bookings)
-        .where(
-          and(eq(bookings.classId, cls.id), eq(bookings.status, "booked")),
-        );
-
-      const { status, creditsUsed } = resolveBookingOutcome({
-        capacity: cls.capacity,
-        currentBookedCount: Number(count),
-        creditCost: cls.creditCost,
+        return created;
       });
-
-      const created = await ctx.db
-        .insert(bookings)
-        .values({
-          classId: cls.id,
-          userId: ctx.user.id,
-          membershipId: membership.id,
-          status,
-          creditsUsed,
-        })
-        .returning()
-        .get();
-
-      if (status === "booked" && !unlimited) {
-        await ctx.db
-          .update(memberships)
-          .set({ creditsRemaining: membership.creditsRemaining - cls.creditCost })
-          .where(eq(memberships.id, membership.id));
-      }
-
-      return created;
     }),
 
   cancel: protectedProcedure
     .input(z.object({ bookingId: z.number() }))
     .mutation(async ({ ctx, input }) => {
-      const row = await ctx.db
-        .select({ booking: bookings, cls: classes })
-        .from(bookings)
-        .innerJoin(classes, eq(bookings.classId, classes.id))
-        .where(eq(bookings.id, input.bookingId))
-        .get();
-
-      if (!row) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found." });
-      }
-
-      const isOwner = row.booking.userId === ctx.user.id;
-      const isStaff = ctx.user.role === "admin" || ctx.user.role === "trainer";
-      if (!isOwner && !isStaff) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "You cannot cancel this booking.",
-        });
-      }
-
-      if (row.booking.status !== "booked" && row.booking.status !== "waitlisted") {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This booking is no longer active.",
-        });
-      }
-
-      const refundable = isCancellationRefundable({
-        classStartsAt: row.cls.startsAt,
-        creditsUsed: row.booking.creditsUsed,
-        freeCancellationHours: FREE_CANCELLATION_HOURS,
-      });
-
-      await ctx.db
-        .update(bookings)
-        .set({ status: "cancelled", cancelledAt: new Date().toISOString() })
-        .where(eq(bookings.id, row.booking.id));
-
-      if (refundable && row.booking.membershipId) {
-        const ms = await ctx.db
-          .select()
-          .from(memberships)
-          .where(eq(memberships.id, row.booking.membershipId))
-          .get();
-
-        if (ms && ms.creditsRemaining < UNLIMITED_CREDITS) {
-          await ctx.db
-            .update(memberships)
-            .set({ creditsRemaining: ms.creditsRemaining + row.booking.creditsUsed })
-            .where(eq(memberships.id, ms.id));
-        }
-      }
-
-      // Freeing a confirmed spot promotes the member who has waited longest.
-      if (row.booking.status === "booked") {
-        const next = await ctx.db
-          .select()
+      // Wrapped in a transaction: cancelling, refunding, and promoting the
+      // next waitlisted booking must happen as one atomic unit, or a
+      // concurrent cancellation on the same class could read a
+      // pre-promotion state and promote the same waitlisted booking twice.
+      return ctx.db.transaction(async (tx) => {
+        const row = await tx
+          .select({ booking: bookings, cls: classes })
           .from(bookings)
-          .where(
-            and(
-              eq(bookings.classId, row.cls.id),
-              eq(bookings.status, "waitlisted"),
-            ),
-          )
-          .orderBy(asc(bookings.bookedAt))
+          .innerJoin(classes, eq(bookings.classId, classes.id))
+          .where(eq(bookings.id, input.bookingId))
           .get();
 
-        if (next) {
-          await ctx.db
-            .update(bookings)
-            .set({ status: "booked", creditsUsed: row.cls.creditCost })
-            .where(eq(bookings.id, next.id));
+        if (!row) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Booking not found." });
+        }
 
-          if (next.membershipId) {
-            const ms = await ctx.db
-              .select()
-              .from(memberships)
-              .where(eq(memberships.id, next.membershipId))
-              .get();
+        const isOwner = row.booking.userId === ctx.user.id;
+        const isStaff = ctx.user.role === "admin" || ctx.user.role === "trainer";
+        if (!isOwner && !isStaff) {
+          throw new TRPCError({
+            code: "FORBIDDEN",
+            message: "You cannot cancel this booking.",
+          });
+        }
 
-            if (ms && ms.creditsRemaining < UNLIMITED_CREDITS) {
-              await ctx.db
-                .update(memberships)
-                .set({
-                  creditsRemaining: Math.max(
-                    0,
-                    ms.creditsRemaining - row.cls.creditCost,
-                  ),
-                })
-                .where(eq(memberships.id, ms.id));
+        if (row.booking.status !== "booked" && row.booking.status !== "waitlisted") {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "This booking is no longer active.",
+          });
+        }
+
+        const refundable = isCancellationRefundable({
+          classStartsAt: row.cls.startsAt,
+          creditsUsed: row.booking.creditsUsed,
+          freeCancellationHours: FREE_CANCELLATION_HOURS,
+        });
+
+        await tx
+          .update(bookings)
+          .set({ status: "cancelled", cancelledAt: new Date().toISOString() })
+          .where(eq(bookings.id, row.booking.id));
+
+        if (refundable && row.booking.membershipId) {
+          const ms = await tx
+            .select()
+            .from(memberships)
+            .where(eq(memberships.id, row.booking.membershipId))
+            .get();
+
+          if (ms && ms.creditsRemaining < UNLIMITED_CREDITS) {
+            await tx
+              .update(memberships)
+              .set({ creditsRemaining: ms.creditsRemaining + row.booking.creditsUsed })
+              .where(eq(memberships.id, ms.id));
+          }
+        }
+
+        // Freeing a confirmed spot promotes the member who has waited longest.
+        if (row.booking.status === "booked") {
+          const next = await tx
+            .select()
+            .from(bookings)
+            .where(
+              and(
+                eq(bookings.classId, row.cls.id),
+                eq(bookings.status, "waitlisted"),
+              ),
+            )
+            .orderBy(asc(bookings.bookedAt))
+            .get();
+
+          if (next) {
+            await tx
+              .update(bookings)
+              .set({ status: "booked", creditsUsed: row.cls.creditCost })
+              .where(eq(bookings.id, next.id));
+
+            if (next.membershipId) {
+              const ms = await tx
+                .select()
+                .from(memberships)
+                .where(eq(memberships.id, next.membershipId))
+                .get();
+
+              if (ms && ms.creditsRemaining < UNLIMITED_CREDITS) {
+                await tx
+                  .update(memberships)
+                  .set({
+                    creditsRemaining: Math.max(
+                      0,
+                      ms.creditsRemaining - row.cls.creditCost,
+                    ),
+                  })
+                  .where(eq(memberships.id, ms.id));
+              }
             }
           }
         }
-      }
 
-      return { ok: true, refunded: refundable };
+        return { ok: true, refunded: refundable };
+      });
     }),
 
   markAttended: staffProcedure

@@ -4,6 +4,13 @@ import { memberships } from "@/db/schema";
 import type { db as AppDb } from "@/db";
 
 /**
+ * Accepts either the top-level db handle or a transaction handle from
+ * db.transaction(async (tx) => ...) — both support the same
+ * select/insert/update/delete query-building API used here.
+ */
+type Queryable = typeof AppDb | Parameters<Parameters<typeof AppDb.transaction>[0]>[0];
+
+/**
  * Shared decision logic for the booking lifecycle, extracted from
  * src/server/routers/bookings.ts and src/server/routers/corporate-bookings.ts,
  * which independently implemented ~70% identical rules (see
@@ -87,7 +94,7 @@ export function isCancellationRefundable(input: CancellationRefundInput): boolea
  * recent by end date), or undefined if they don't have one. Identical
  * query previously duplicated in bookings.ts and reschedules.ts.
  */
-export async function activeMembershipFor(db: typeof AppDb, userId: number) {
+export async function activeMembershipFor(db: Queryable, userId: number) {
   const today = new Date().toISOString().slice(0, 10);
   return db
     .select()

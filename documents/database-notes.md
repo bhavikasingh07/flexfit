@@ -139,14 +139,22 @@ writes new date-comparison logic that assumes one shape or the other.
   `Promise.all(...map(...))` to compute queue position, rather than a single windowed/ranked
   query; `TrainerSchedulePage`'s `ClassCard` issues two extra tRPC calls per rendered class.
   Neither is incorrect, both are inefficient at scale — not urgent at current seed volume.
-- **No transactions anywhere in the codebase.** Multi-step writes (e.g. `bookings.cancel`'s
-  refund + waitlist-promotion, which touches `bookings` and `memberships` across up to three
-  separate `UPDATE`/`SELECT` round-trips) are **not wrapped in a Drizzle transaction**. Under
-  concurrent access this is a genuine race-condition risk (e.g. two simultaneous cancellations on
-  the same class could both attempt to promote the same waitlisted booking), though libSQL's
-  single-file, single-process nature and this app's low concurrency profile make it unlikely to
-  surface in practice today. Worth flagging as a **P1 correctness concern** for the refactor plan
-  even though it's application-level (wrap in `db.transaction(...)`), not a schema change.
+- **No transactions anywhere in the codebase** *(discovery-phase finding).* Multi-step writes
+  (e.g. `bookings.cancel`'s refund + waitlist-promotion, which touches `bookings` and
+  `memberships` across up to three separate `UPDATE`/`SELECT` round-trips) were **not wrapped in
+  a Drizzle transaction**. Under concurrent access this is a genuine race-condition risk (e.g. two
+  simultaneous cancellations on the same class could both attempt to promote the same waitlisted
+  booking), though libSQL's single-file, single-process nature and this app's low concurrency
+  profile make it unlikely to surface in practice today. Flagged as a **P1 correctness concern**.
+  **Update (implementation phase, P1-2):** `bookings.book`, `bookings.cancel`,
+  `corporateBookings.book`, and `corporateBookings.cancel` are now each wrapped in
+  `ctx.db.transaction(async (tx) => {...})` — see `documents/refactoring-decisions.md` for the
+  implementation detail and `documents/refactoring-plan.md` for status. `plans.subscribe`
+  (membership insert + payment insert) and `classes.cancel` (class update + cascading booking
+  status update) still perform unwrapped multi-step writes — lower risk (no concurrent-race
+  business impact identified for either: `plans.subscribe` only ever inserts new rows scoped to
+  the calling user, and `classes.cancel` is a rare admin action) but not yet addressed; noted here
+  for anyone picking up further transaction-safety work.
 
 ## 9. Seed script behavior (`src/db/seed.ts`)
 
