@@ -173,6 +173,99 @@ harness smoke test: 37 total. See `documents/testing-strategy.md` §0 for the fu
 
 ---
 
+**Decision:** Scope the P1-1 domain extraction to genuinely identical, table-agnostic decision
+logic only — not the full "credit-source adapter" abstraction originally sketched in
+`refactoring-plan.md` P1-1.
+
+**Context:** `refactoring-plan.md` P1-1 called for extracting shared booking-lifecycle logic
+between `bookings.ts` (personal) and `corporate-bookings.ts` (corporate) into
+`src/server/domain/`, explicitly warning: "Do not simply move code blindly... preserve deliberate
+differences between personal and corporate booking flows."
+
+**Options:**
+1. Build a generic "credit source" adapter (`getBalance`/`debit`/`credit`) as originally sketched,
+   parameterizing the entire `book`/`cancel` flow including waitlist-promotion credit adjustment.
+2. Extract only the pieces verified to be byte-for-byte identical in *shape* today, and leave
+   everything with a genuine semantic difference in each router, unabstracted.
+
+**Chosen approach:** Option 2. Extracted to `src/server/domain/booking-lifecycle.ts`:
+`hoursUntil` (previously duplicated in `bookings.ts`, `reschedules.ts`, `corporate-bookings.ts`),
+`assertClassIsBookable` (cancelled/already-started checks — but only into `bookings.ts` and
+`corporate-bookings.ts`; see the ordering note below for why `reschedules.ts` was excluded),
+`resolveBookingOutcome` (the isFull → waitlisted/booked/creditsUsed decision), and
+`isCancellationRefundable` (the refund-window check, parameterized by hours). Also extracted
+`activeMembershipFor` (identical in `bookings.ts` and, it turns out, dead code in
+`reschedules.ts` — see below) and moved the four scattered policy constants
+(`UNLIMITED_CREDITS`, `FREE_CANCELLATION_HOURS`, `CORPORATE_FREE_CANCELLATION_HOURS`,
+`FREE_RESCHEDULE_HOURS`) to `src/server/domain/policies.ts`, each router re-exporting its own
+constant for backwards compatibility with any external importer.
+
+**Explicitly NOT extracted, and why:**
+- **Waitlist-promotion credit adjustment.** Reading both implementations side by side
+  (`bookings.ts` cancel vs. `corporate-bookings.ts` cancel) surfaced a real semantic difference:
+  personal promotion always deducts credits from the promoted member (clamped at zero via
+  `Math.max(0, ...)`) unless their membership is unlimited; corporate promotion instead *skips
+  the deduction entirely* if the company pool balance is insufficient
+  (`company.creditPoolBalance >= row.cls.creditCost` guards the update). These are different
+  degenerate-case behaviors — one always charges (possibly to zero), the other sometimes charges
+  nothing at all. Forcing a shared parameterized function here risked silently picking one
+  behavior for both flows. Left as two separate, still-duplicated-looking blocks, deliberately.
+- **The class-bookability check ordering in `reschedules.ts`.** `bookings.ts`/
+  `corporate-bookings.ts` check "is the class cancelled?" before "has it already started?".
+  `reschedules.ts` checks the target class in the *opposite* order (started, then cancelled;
+  verified by reading the file directly before assuming). A hypothetical class that is both
+  cancelled and already started would therefore return a different error message depending on
+  which router handled it — already true before this refactor, and preserved rather than
+  silently unified by forcing `assertClassIsBookable` into `reschedules.ts`. `reschedules.ts`
+  only picked up the shared `hoursUntil` and `FREE_RESCHEDULE_HOURS`, not the assertion function.
+- **Capacity counting.** `bookings.book`/`corporateBookings.book` count against two entirely
+  separate tables (`bookings` vs. `corporateBookings`) for the same class — the documented
+  independent-capacity-pools finding from P0-3's characterization testing. `resolveBookingOutcome`
+  takes the count as a plain number input; which table produces that count is untouched, so this
+  divergence is fully preserved. See `refactoring-candidates.md` #7 and P1-4 (not yet
+  implemented) for the separate question of whether to unify this.
+
+**Reason:** The task's core mandate is behavior preservation. Where discovery's proposed design
+(a generic adapter) turned out, on closer reading, to risk collapsing two different behaviors into
+one, the more conservative extraction was chosen instead — real duplication removed, real
+differences left alone and now more visible for it (each router's remaining logic is shorter,
+making its still-present divergence easier to spot on a future read than when it was buried in a
+much longer procedure body).
+
+**Trade-offs:** Less aggressive deduplication than originally scoped — the promotion
+credit-adjustment blocks remain duplicated in shape (though now shorter, since the surrounding
+eligibility/outcome logic moved out). A future, explicitly product-approved decision to unify the
+promotion edge-case behavior could revisit this with the domain module already in place to extend.
+
+**Additional finding, incidental to this extraction:** `reschedules.ts`'s local
+`activeMembershipFor` function was never actually called anywhere in that file (confirmed by
+grepping for call sites before removing it) — it was dead code, not real duplication, despite
+being byte-identical to `bookings.ts`'s version. It was deleted rather than migrated, since
+nothing depends on it.
+
+**Behavior impact:** None intended. Every error code, error message, status transition, and
+credit calculation is byte-for-byte preserved — the extraction moves *how* each decision is
+computed, not *what* it decides. `git diff` on each router shows only the specific lines that
+changed shape (e.g. `if (cls.cancelled) {...} if (hoursUntil(...) <= 0) {...}` →
+`assertClassIsBookable(cls)`), not any surrounding logic.
+
+**Tests:** The full 37-test suite from P0-1/P0-3 (`auth.test.ts`, `bookings.test.ts`,
+`reschedules.test.ts`, `corporate-bookings.test.ts`, `smoke.test.ts`) was run unchanged against
+the refactored code — this is exactly the "characterize first, refactor second, re-run unchanged"
+strategy `refactoring-plan.md` P1-1 called for. All 37 continued to pass with zero test-file
+edits required, which is itself evidence the refactor didn't change observable behavior — had it,
+the pre-existing assertions (exact credit amounts, exact statuses, exact error codes) would have
+caught it. Also verified `tsc --noEmit` clean after each of the three router edits individually
+(`bookings.ts`, `corporate-bookings.ts`, `reschedules.ts`), not just at the end, to localize any
+type error immediately to the file that introduced it.
+
+**Rollback:** Each router file (`bookings.ts`, `corporate-bookings.ts`, `reschedules.ts`) and the
+two new domain files (`booking-lifecycle.ts`, `policies.ts`) can be reverted together as one unit;
+the extraction was committed as a single logical change specifically so a revert doesn't leave the
+routers half-migrated.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 

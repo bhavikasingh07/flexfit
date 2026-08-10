@@ -1,40 +1,21 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { bookings, classes, memberships, checkins, users } from "@/db/schema";
 import { router, protectedProcedure, staffProcedure } from "../trpc";
+import { FREE_CANCELLATION_HOURS, UNLIMITED_CREDITS } from "../domain/policies";
+import {
+  assertClassIsBookable,
+  resolveBookingOutcome,
+  isCancellationRefundable,
+  activeMembershipFor,
+} from "../domain/booking-lifecycle";
 
-/**
- * Members may cancel free of charge up to this many hours before the class
- * starts. Cancelling later still frees the spot but forfeits the credit.
- */
-export const FREE_CANCELLATION_HOURS = 12;
-
-/** Plans with this many credits are treated as unlimited and never decrement. */
-export const UNLIMITED_CREDITS = 999;
-
-function hoursUntil(iso: string, now = new Date()): number {
-  return (new Date(iso).getTime() - now.getTime()) / 36e5;
-}
-
-async function activeMembershipFor(
-  db: typeof import("@/db").db,
-  userId: number,
-) {
-  const today = new Date().toISOString().slice(0, 10);
-  return db
-    .select()
-    .from(memberships)
-    .where(
-      and(
-        eq(memberships.userId, userId),
-        eq(memberships.status, "active"),
-        sql`${memberships.endDate} >= ${today}`,
-      ),
-    )
-    .orderBy(desc(memberships.endDate))
-    .get();
-}
+// Re-exported for backwards compatibility with anything importing these
+// from this router module directly (their canonical home is now
+// ../domain/policies, alongside the corporate/reschedule equivalents —
+// see documents/refactoring-candidates.md #1 and #10).
+export { FREE_CANCELLATION_HOURS, UNLIMITED_CREDITS };
 
 export const bookingsRouter = router({
   mine: protectedProcedure
@@ -76,18 +57,7 @@ export const bookingsRouter = router({
       if (!cls) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Class not found." });
       }
-      if (cls.cancelled) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This class has been cancelled.",
-        });
-      }
-      if (hoursUntil(cls.startsAt) <= 0) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This class has already started.",
-        });
-      }
+      assertClassIsBookable(cls);
 
       const existing = await ctx.db
         .select()
@@ -131,7 +101,11 @@ export const bookingsRouter = router({
           and(eq(bookings.classId, cls.id), eq(bookings.status, "booked")),
         );
 
-      const isFull = Number(count) >= cls.capacity;
+      const { status, creditsUsed } = resolveBookingOutcome({
+        capacity: cls.capacity,
+        currentBookedCount: Number(count),
+        creditCost: cls.creditCost,
+      });
 
       const created = await ctx.db
         .insert(bookings)
@@ -139,13 +113,13 @@ export const bookingsRouter = router({
           classId: cls.id,
           userId: ctx.user.id,
           membershipId: membership.id,
-          status: isFull ? "waitlisted" : "booked",
-          creditsUsed: isFull ? 0 : cls.creditCost,
+          status,
+          creditsUsed,
         })
         .returning()
         .get();
 
-      if (!isFull && !unlimited) {
+      if (status === "booked" && !unlimited) {
         await ctx.db
           .update(memberships)
           .set({ creditsRemaining: membership.creditsRemaining - cls.creditCost })
@@ -185,9 +159,11 @@ export const bookingsRouter = router({
         });
       }
 
-      const refundable =
-        hoursUntil(row.cls.startsAt) >= FREE_CANCELLATION_HOURS &&
-        row.booking.creditsUsed > 0;
+      const refundable = isCancellationRefundable({
+        classStartsAt: row.cls.startsAt,
+        creditsUsed: row.booking.creditsUsed,
+        freeCancellationHours: FREE_CANCELLATION_HOURS,
+      });
 
       await ctx.db
         .update(bookings)

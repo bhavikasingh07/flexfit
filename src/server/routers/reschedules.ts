@@ -8,35 +8,18 @@ import {
   memberships,
 } from "@/db/schema";
 import { router, protectedProcedure } from "../trpc";
+import { FREE_RESCHEDULE_HOURS } from "../domain/policies";
+import { hoursUntil } from "../domain/booking-lifecycle";
 
-/**
- * Members may reschedule free of charge up to this many hours before the
- * original class starts. This is more generous than cancellation policy.
- */
-export const FREE_RESCHEDULE_HOURS = 4;
+// Re-exported for backwards compatibility — canonical home is now
+// ../domain/policies (see documents/refactoring-candidates.md #1 and #10).
+export { FREE_RESCHEDULE_HOURS };
 
-function hoursUntil(iso: string, now = new Date()): number {
-  return (new Date(iso).getTime() - now.getTime()) / 36e5;
-}
-
-async function activeMembershipFor(
-  db: typeof import("@/db").db,
-  userId: number,
-) {
-  const today = new Date().toISOString().slice(0, 10);
-  return db
-    .select()
-    .from(memberships)
-    .where(
-      and(
-        eq(memberships.userId, userId),
-        eq(memberships.status, "active"),
-        sql`${memberships.endDate} >= ${today}`,
-      ),
-    )
-    .orderBy(desc(memberships.endDate))
-    .get();
-}
+// Note: this router previously also defined a local activeMembershipFor()
+// helper, byte-identical to the one in ../domain/booking-lifecycle. It was
+// never actually called anywhere in this file (confirmed by grep before
+// removing it) — dead code, not real duplication. See
+// documents/refactoring-decisions.md for this specific finding.
 
 export const reschedulesRouter = router({
   reschedule: protectedProcedure

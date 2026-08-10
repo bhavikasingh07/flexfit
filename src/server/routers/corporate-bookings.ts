@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
   corporateBookings,
   classes,
@@ -10,16 +10,16 @@ import {
   users,
 } from "@/db/schema";
 import { router, protectedProcedure, staffProcedure } from "../trpc";
+import { CORPORATE_FREE_CANCELLATION_HOURS } from "../domain/policies";
+import {
+  assertClassIsBookable,
+  resolveBookingOutcome,
+  isCancellationRefundable,
+} from "../domain/booking-lifecycle";
 
-/**
- * Corporate members may cancel free of charge up to this many hours before
- * the class starts. Cancelling later still frees the spot but forfeits the credit.
- */
-export const CORPORATE_FREE_CANCELLATION_HOURS = 24;
-
-function hoursUntil(iso: string, now = new Date()): number {
-  return (new Date(iso).getTime() - now.getTime()) / 36e5;
-}
+// Re-exported for backwards compatibility — canonical home is now
+// ../domain/policies (see documents/refactoring-candidates.md #1 and #10).
+export { CORPORATE_FREE_CANCELLATION_HOURS };
 
 async function getCompanyForMember(
   db: typeof import("@/db").db,
@@ -80,18 +80,7 @@ export const corporateBookingsRouter = router({
       if (!cls) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Class not found." });
       }
-      if (cls.cancelled) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This class has been cancelled.",
-        });
-      }
-      if (hoursUntil(cls.startsAt) <= 0) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This class has already started.",
-        });
-      }
+      assertClassIsBookable(cls);
 
       const existing = await ctx.db
         .select()
@@ -138,7 +127,11 @@ export const corporateBookingsRouter = router({
           ),
         );
 
-      const isFull = Number(count) >= cls.capacity;
+      const { status, creditsUsed } = resolveBookingOutcome({
+        capacity: cls.capacity,
+        currentBookedCount: Number(count),
+        creditCost: cls.creditCost,
+      });
 
       const created = await ctx.db
         .insert(corporateBookings)
@@ -146,13 +139,13 @@ export const corporateBookingsRouter = router({
           classId: cls.id,
           userId: ctx.user.id,
           companyId: company.id,
-          status: isFull ? "waitlisted" : "booked",
-          creditsUsed: isFull ? 0 : cls.creditCost,
+          status,
+          creditsUsed,
         })
         .returning()
         .get();
 
-      if (!isFull) {
+      if (status === "booked") {
         await ctx.db
           .update(companies)
           .set({
@@ -194,9 +187,11 @@ export const corporateBookingsRouter = router({
         });
       }
 
-      const refundable =
-        hoursUntil(row.cls.startsAt) >= CORPORATE_FREE_CANCELLATION_HOURS &&
-        row.booking.creditsUsed > 0;
+      const refundable = isCancellationRefundable({
+        classStartsAt: row.cls.startsAt,
+        creditsUsed: row.booking.creditsUsed,
+        freeCancellationHours: CORPORATE_FREE_CANCELLATION_HOURS,
+      });
 
       await ctx.db
         .update(corporateBookings)

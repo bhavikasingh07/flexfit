@@ -43,6 +43,19 @@ file location.
   Only refactor once these pass against the original code, then confirm they still pass unchanged
   against the extracted version.
 
+**Status: IMPLEMENTED (P1-1), scope narrowed from the original proposal.** `hoursUntil`,
+`assertClassIsBookable` (cancelled/started checks), `resolveBookingOutcome` (waitlist-vs-booked +
+credit-charge decision), `isCancellationRefundable`, and `activeMembershipFor` were extracted to
+`src/server/domain/booking-lifecycle.ts`; the four policy constants moved to
+`src/server/domain/policies.ts`. The originally-proposed generic "credit source" adapter around
+`bookAgainstCapacity`/`cancelWithRefundAndPromotion` was **not** built — reading both
+implementations side by side during implementation surfaced a genuine semantic difference in the
+waitlist-promotion credit-adjustment step (personal always deducts, clamped at zero; corporate
+skips the deduction entirely if the pool balance is insufficient) that a shared function risked
+silently unifying. That piece remains deliberately duplicated in each router. Full reasoning in
+`documents/refactoring-decisions.md`. All 37 characterization tests (written before this change)
+pass unchanged against the refactored routers.
+
 ---
 
 ## #2 — `auth.me` leaks `passwordHash` to the client — HIGH PRIORITY / SECURITY FINDING
@@ -329,3 +342,7 @@ file location.
   done.
 - **Verification strategy:** same as #1 (this candidate has no independent verification path — it
   is not a standalone change).
+
+**Status: IMPLEMENTED (as part of P1-1).** All four constants now live in
+`src/server/domain/policies.ts` with their values unchanged; each router re-exports its own
+constant for backwards compatibility with anything importing it from the router module directly.
