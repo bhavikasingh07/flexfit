@@ -50,6 +50,23 @@ export const staffProcedure = protectedProcedure.use(({ ctx, next }) => {
   return next({ ctx });
 });
 
+/**
+ * Trainer-only (does NOT include admin) — matches the role check that was
+ * previously duplicated by hand in four separate trainers.ts procedures.
+ * This is narrower than staffProcedure on purpose: today, an admin cannot
+ * call a trainer's own self-scoped procedures (upcomingClasses,
+ * availability, setAvailability, removeAvailability), since those operate
+ * implicitly on ctx.user.id with no target-trainer parameter. See
+ * documents/refactoring-decisions.md for why this preserves rather than
+ * expands current access.
+ */
+export const trainerProcedure = protectedProcedure.use(({ ctx, next }) => {
+  if (ctx.user.role !== "trainer") {
+    throw new TRPCError({ code: "FORBIDDEN", message: "Only trainers can access this." });
+  }
+  return next({ ctx });
+});
+
 export const adminProcedure = protectedProcedure.use(({ ctx, next }) => {
   if (ctx.user.role !== "admin") {
     throw new TRPCError({ code: "FORBIDDEN", message: "Admins only." });

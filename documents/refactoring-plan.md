@@ -23,7 +23,7 @@ verification once implementation concludes.
 | P0-3: Booking/cancellation characterization tests | ✅ Done (37 tests) |
 | P1-1: Extract shared booking domain logic | ✅ Done (scope narrowed — see decisions log) |
 | P1-2: Transaction safety | ✅ Done (4 core procedures; 2 lower-risk ones noted, not wrapped) |
-| P1-3: `trainerProcedure` middleware | ⏳ Pending |
+| P1-3: `trainerProcedure` middleware | ✅ Done (kept trainer-only; see decisions log) |
 | P1-4: Unify capacity counting | ⏳ Pending |
 | P1-5: Split `admin.ts` God router | ⏳ Pending |
 | P1-6: Shared `RequireRole` frontend component | ⏳ Pending |

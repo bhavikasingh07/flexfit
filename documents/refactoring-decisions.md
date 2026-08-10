@@ -327,6 +327,64 @@ its own and doesn't need to be reverted even if the transaction wrapping were).
 
 ---
 
+**Decision:** Add `trainerProcedure` as trainer-only (excluding admin), and switch
+`checkAvailability` to the existing `staffProcedure` rather than folding it into
+`trainerProcedure` too.
+
+**Context:** `refactoring-plan.md` P1-3 asked for a shared `trainerProcedure` to replace four
+duplicated manual `if (ctx.user.role !== "trainer")` checks in `trainers.ts`. The implementation
+instructions for this phase additionally described an expected hierarchy ending "...staff →
+trainer/admin where appropriate → admin" and said "do not break admin access to trainer
+functionality" — phrasing that could be read as asking for trainer-only procedures to admit
+admins too.
+
+**Problem:** Reading `trainers.ts` directly (not assuming the instruction's premise) showed that
+today, exactly **one** of its five procedures — `checkAvailability` — already accepts both admin
+and trainer (`if (ctx.user.role !== "trainer" && ctx.user.role !== "admin")`, message
+`"Staff only."`, byte-identical to `staffProcedure`'s own check). The other four
+(`upcomingClasses`, `availability`, `setAvailability`, `removeAvailability`) are strictly
+trainer-only today — they operate implicitly on `ctx.user.id` with no target-trainer parameter, so
+"admin access" was never present for them to begin with.
+
+**Options:**
+1. Make a single `trainerProcedure` that admits admin too (staff-equivalent), applied to all five
+   procedures — satisfies the instruction's literal hierarchy phrasing, but **grants admins new
+   access to four procedures they cannot call today**, a real authorization behavior change with
+   no security-defect justification.
+2. Add `trainerProcedure` as strictly trainer-only (matching current behavior exactly) for the
+   four self-scoped procedures, and separately switch `checkAvailability` to the pre-existing
+   `staffProcedure` (removing its now-redundant manual check) — preserves every procedure's
+   current caller set exactly, while still fulfilling "do not break admin access to trainer
+   functionality" for the one procedure that actually has any.
+
+**Chosen approach:** Option 2.
+
+**Reason:** The task's own non-negotiable rule — preserve existing behavior; only change
+authorization "when explicitly fixing a documented security defect" — takes precedence over a
+plausible-but-ambiguous phrase in the phase instructions. Nothing in discovery flagged the
+four self-scoped procedures' trainer-only restriction as a defect; widening it would be an
+unrequested product decision made unilaterally. The "do not break admin access" instruction is
+fully satisfiable, and was satisfied, by ensuring `checkAvailability` — the one procedure that
+already had staff-wide access — keeps it after the refactor.
+
+**Trade-offs:** None — this is the interpretation that changes zero observable authorization
+behavior anywhere in the app, which is the safest reading available given the ambiguity.
+
+**Behavior impact:** None. Every procedure accepts exactly the same set of callers before and
+after. Also removed now-unused `TRPCError`, `protectedProcedure`, and `users` imports from
+`trainers.ts` (the last of these — `users` — was already unused before this change; a pre-existing
+minor artifact, cleaned up incidentally while the import line was already being touched).
+
+**Tests:** New `src/server/routers/__tests__/trainers.test.ts` (5 tests): trainer can call the
+self-scoped procedures; member is rejected from all five; **admin is rejected from the four
+self-scoped procedures** (the specific assertion that proves this refactor did not silently widen
+access); both trainer and admin can call `checkAvailability`. All pass, alongside the full
+42-test suite (37 prior + 5 new).
+
+**Rollback:** Single-commit revert; no schema or data changes.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 

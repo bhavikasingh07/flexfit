@@ -150,6 +150,14 @@ pass unchanged against the refactored routers.
   anything depends on it — grepped, nothing in the frontend inspects the message text for these
   four, only renders `error.message` generically).
 
+**Status: IMPLEMENTED (P1-3).** `trainerProcedure` added to `src/server/trpc.ts`, trainer-only
+(admin excluded, matching current behavior exactly — see `documents/refactoring-decisions.md` for
+why this was deliberately not widened despite ambiguous phrasing in the implementation
+instructions). `checkAvailability` (the one procedure that already admitted both admin and
+trainer) was switched to the pre-existing `staffProcedure` instead, preserving its wider access.
+5 new authorization tests in `trainers.test.ts` confirm both the trainer-only and staff-wide
+boundaries hold.
+
 ---
 
 ## #5 — Unstable query-key pattern causes the Schedule infinite-loading defect
