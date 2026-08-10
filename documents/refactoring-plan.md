@@ -25,7 +25,7 @@ verification once implementation concludes.
 | P1-2: Transaction safety | ✅ Done (4 core procedures; 2 lower-risk ones noted, not wrapped) |
 | P1-3: `trainerProcedure` middleware | ✅ Done (kept trainer-only; see decisions log) |
 | P1-4: Unify capacity counting | ✅ Done — plus found a real pre-existing bug in `admin.classUtilisation` (always reports 0%), documented not fixed |
-| P1-5: Split `admin.ts` God router | ⏳ Pending |
+| P1-5: Split `admin.ts` God router | ✅ Done |
 | P1-6: Shared `RequireRole` frontend component | ⏳ Pending |
 | P1-7: Deduplicate reschedule validation | ⏳ Pending |
 | P1-8: Frontend component extraction | ⏳ Pending |

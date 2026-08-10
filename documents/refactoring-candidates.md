@@ -317,6 +317,17 @@ to change visible admin-dashboard output.
   (this is mechanically checkable via TypeScript — if a call site breaks, `tsc --noEmit` catches
   it immediately).
 
+**Status: IMPLEMENTED (P1-5), grouping revised from the original proposal.** Split into
+`admin-dashboard.ts` (`stats`, `classUtilisation`), `admin-attendance.ts` (`checkinsPerDay`,
+`topTrainers`, `noShowList`), `admin-reports.ts` (`revenueByMonth`, `revenueByMethod`,
+`expiringMemberships`, `refundCount`) — grouped by which frontend page actually consumes each
+procedure (per `frontend-map.md`) rather than the abstract category names originally sketched
+here, since that turned out to be the more useful organizing principle (`expiringMemberships` is
+membership data consumed by the reports page, not attendance data as originally guessed). Merged
+back into one flat `admin` namespace in `_app.ts` via a new `mergeRouters` export added to
+`trpc.ts`. All 9 `trpc.admin.*` call paths verified unchanged via `tsc --noEmit` and a live HTTP
+probe of every procedure against the running dev server.
+
 ---
 
 ## #9 — Weakly-typed, multi-concern admin company detail page

@@ -446,6 +446,58 @@ independently of the `classUtilisation` finding, which involves no code change t
 
 ---
 
+**Decision:** Split `admin.ts` by frontend-page grouping (dashboard/attendance/reports), not by
+the abstract category names (stats/revenue/attendance) originally sketched in
+`refactoring-candidates.md` #8, and merge the split routers back into one flat `admin` namespace
+via tRPC's `mergeRouters`.
+
+**Context:** `refactoring-plan.md` P1-5 called for splitting the 269-line, 9-procedure `admin.ts`
+"God router" into focused files, preserving every `trpc.admin.*` call path so no frontend code
+needs to change.
+
+**Options:**
+1. Split by the category names discovery originally proposed (`admin-stats.ts`,
+   `admin-revenue.ts`, `admin-attendance.ts`), grouping `expiringMemberships` under "attendance."
+2. Split by which frontend page actually consumes each procedure (`documents/frontend-map.md`
+   already recorded this exactly): `AdminPage` → `stats`, `classUtilisation`;
+   `AdminAttendancePage` → `checkinsPerDay`, `topTrainers`, `noShowList`; `AdminReportsPage` →
+   `revenueByMonth`, `revenueByMethod`, `expiringMemberships`, `refundCount`.
+
+**Chosen approach:** Option 2 — `admin-dashboard.ts`, `admin-attendance.ts`, `admin-reports.ts`.
+
+**Reason:** `expiringMemberships` is membership data, not attendance data — grouping it under
+"attendance" (option 1) would have been an arbitrary category invented during discovery before
+the frontend consumers were cross-referenced. The frontend-map.md grouping is not arbitrary: it's
+literally which page breaks if that file has a bug, which is the more useful organizing principle
+for "where do I look when `/admin/reports` is wrong."
+
+**Implementation:** Added `mergeRouters = t.mergeRouters` to `src/server/trpc.ts` (alongside the
+existing `router`/procedure exports) rather than importing `mergeRouters` from `@trpc/server`
+directly in `_app.ts` — keeps the one file that already centralizes every tRPC primitive doing so
+consistently. `_app.ts`'s `admin:` entry became
+`mergeRouters(adminDashboardRouter, adminAttendanceRouter, adminReportsRouter)`; a plain object
+spread (`{...routerA, ...routerB}`) was deliberately avoided, since each built router object
+carries its own `_def` as an own property, and spreading would let the last one clobber the
+others' internal procedure records — `mergeRouters` combines them correctly.
+
+**Trade-offs:** None identified — purely a file-organization change.
+
+**Behavior impact:** None. Every `trpc.admin.*` call path is unchanged; verified by
+`tsc --noEmit` (would fail immediately on any renamed/missing procedure) and by directly
+HTTP-probing all nine `admin.*` procedures against the running dev server as `admin@flexfit.test`,
+all returning `200` with plausible data (including live confirmation of the `classUtilisation`
+bug from the P1-4 finding, now visible on real seeded data: class 97 "HIIT Circuit" reports
+`booked: 0` despite having real bookings).
+
+**Tests:** No new tests needed — this is a pure structural move with no new logic branches;
+existing 46-test suite passing (unchanged) plus the live HTTP probe above is the appropriate
+verification level for a file-reorganization change.
+
+**Rollback:** `git revert` the single commit; restores `admin.ts` and the direct import in
+`_app.ts`. No schema or data changes.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 
