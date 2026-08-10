@@ -262,6 +262,30 @@ boundaries hold.
   produces byte-identical output to the current inline query, backed by the characterization
   tests in `src/server/routers/__tests__/bookings.test.ts` and `corporate-bookings.test.ts`.
 
+**Status: PARTIALLY IMPLEMENTED (P1-4), plus one new HIGH-PRIORITY correctness finding.**
+
+The safely-unifiable piece was extracted: `computeCapacityStatus(capacity, bookedCount)`
+(`src/server/domain/booking-lifecycle.ts`) now provides the shared `spotsLeft`/`full` arithmetic
+used by both `classes.list`'s row-mapping and `resolveBookingOutcome` (already used by
+`bookings.book`/`corporateBookings.book` since P1-1) — this only unifies *post-query* arithmetic
+on numbers already fetched, so it carries no risk to any query's SQL shape. Divergence (b)
+(personal vs. corporate capacity pools) was left alone, as planned, pending a product decision.
+
+**While writing a characterization test for divergence (a), a genuine, pre-existing bug was
+found: `admin.classUtilisation`'s `booked` count is always 0, for every class, unconditionally.**
+This is not the "intentional divergence" originally assumed in this candidate's write-up — it's a
+SQL correlated-subquery column-qualification bug (`${classes.id}` renders as an unqualified
+`"id"` that gets shadowed by the subquery's own `bookings.id` column, because this query — unlike
+`classes.list`'s — has no join to force Drizzle to fully-qualify column references). Full
+mechanism, confirmed via `.toSQL()` inspection, in `documents/behavior-inventory.md`'s `admin`
+router entry. **This means the "Class utilisation" section of `/admin` has always shown 0% for
+every class** — a real, currently-live correctness bug in production behavior, not a refactoring
+concern. A dedicated test (`classes.test.ts`, "characterizes the current (buggy) behavior") now
+pins this down explicitly so it can't regress further or get silently "fixed" without deliberate
+review. **Not fixed in this pass** — flagged as HIGH PRIORITY / CORRECTNESS FINDING, deferred the
+same way the P0-1 security finding was deferred during discovery, pending explicit authorization
+to change visible admin-dashboard output.
+
 ---
 
 ## #8 — `admin.ts` is a 269-line "God router" mixing nine unrelated reporting queries

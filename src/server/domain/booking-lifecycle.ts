@@ -56,6 +56,28 @@ export function assertClassIsBookable(cls: BookableClass): void {
   }
 }
 
+export interface CapacityStatus {
+  spotsLeft: number;
+  full: boolean;
+}
+
+/**
+ * Given a class's capacity and its current confirmed-booking count, decide
+ * how many spots remain and whether it's full. Pure post-processing of
+ * already-fetched numbers — does not decide *how* bookedCount is counted
+ * (see documents/refactoring-candidates.md #7: there are multiple
+ * legitimate, intentionally different definitions of "booked count" across
+ * the app — live capacity vs. historical utilisation vs. the personal/
+ * corporate split — this function only unifies the arithmetic once a count
+ * has already been produced by whichever definition applies).
+ */
+export function computeCapacityStatus(capacity: number, bookedCount: number): CapacityStatus {
+  return {
+    spotsLeft: Math.max(0, capacity - bookedCount),
+    full: bookedCount >= capacity,
+  };
+}
+
 export interface BookingOutcomeInput {
   capacity: number;
   currentBookedCount: number;
@@ -69,10 +91,10 @@ export interface BookingOutcome {
 
 /** Decides whether a new booking is confirmed or waitlisted, and what it should charge. */
 export function resolveBookingOutcome(input: BookingOutcomeInput): BookingOutcome {
-  const isFull = input.currentBookedCount >= input.capacity;
+  const { full } = computeCapacityStatus(input.capacity, input.currentBookedCount);
   return {
-    status: isFull ? "waitlisted" : "booked",
-    creditsUsed: isFull ? 0 : input.creditCost,
+    status: full ? "waitlisted" : "booked",
+    creditsUsed: full ? 0 : input.creditCost,
   };
 }
 

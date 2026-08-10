@@ -368,6 +368,29 @@ Nine independent read-only analytics procedures in one router (`admin.ts`), all 
   (`status = 'booked'` only) — three call sites, three subtly different definitions of the same
   underlying concept. Documented as existing behavior; see `refactoring-candidates.md` #7 for the
   refactor implication.
+
+  **Update (implementation phase, P1-4): `classUtilisation`'s `booked`/`utilisation` values are
+  confirmed to always be 0, for every class — a real, pre-existing bug, not a stylistic
+  divergence.** Discovered while writing a characterization test
+  (`src/server/routers/__tests__/classes.test.ts`) for this exact procedure. Root cause: the
+  procedure's correlated subquery (`admin.ts`) compares `bookings.class_id` to `${classes.id}`,
+  which Drizzle renders as a **bare, unqualified `"id"`** in the generated SQL — not
+  `"classes"."id"` — because this query has no join, and Drizzle only fully-qualifies column
+  references when a query involves more than one table. Since the subquery's own `FROM bookings`
+  table also has a column literally named `id` (its primary key), SQL scoping resolves the
+  unqualified `"id"` to `bookings.id`, not the intended `classes.id` — so the condition silently
+  becomes `bookings.class_id = bookings.id`, which is essentially never true. Confirmed via
+  `.toSQL()` inspection:
+  `select "id", (select count(*) from "bookings" where "class_id" = "id" and "status" in
+  ('booked','attended')) as "booked" from "classes" where "classes"."cancelled" = ? limit ?` —
+  note the un-prefixed `"id"` inside the subquery. `classes.list`'s near-identical subquery does
+  **not** have this bug, because that query also joins `users` (for `trainerName`), which causes
+  Drizzle to fully-qualify every column reference throughout, including `"classes"."id"`.
+  **Practical impact: the "Class utilisation" section of `/admin` has always shown 0% for every
+  class.** This was not fixed as part of P1-4 — it is a correctness bug, not the capacity-counting
+  *refactor* P1-4 was scoped to, and fixing it changes visible admin-dashboard output, which
+  requires the same explicit go-ahead as any other behavior change. Flagged here and in
+  `refactoring-candidates.md` #7 for a future, explicitly-authorized fix.
 - `noShowList` does a second round-trip to fetch trainer names by ID rather than joining once —
   a minor, deliberate-looking N+1 avoidance (batches via `inArray`, not per-row), actually a
   reasonable pattern, called out only for completeness.

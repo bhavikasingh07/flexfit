@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, eq, gte, lte, sql } from "drizzle-orm";
 import { classes, bookings, users } from "@/db/schema";
 import { router, publicProcedure, staffProcedure, adminProcedure } from "../trpc";
+import { computeCapacityStatus } from "../domain/booking-lifecycle";
 
 export const classesRouter = router({
   list: publicProcedure
@@ -46,8 +47,7 @@ export const classesRouter = router({
 
       return rows.map((r) => ({
         ...r,
-        spotsLeft: Math.max(0, r.capacity - Number(r.booked)),
-        full: Number(r.booked) >= r.capacity,
+        ...computeCapacityStatus(r.capacity, Number(r.booked)),
       }));
     }),
 

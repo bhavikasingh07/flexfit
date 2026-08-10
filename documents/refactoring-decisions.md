@@ -385,6 +385,67 @@ access); both trainer and admin can call `checkAvailability`. All pass, alongsid
 
 ---
 
+**Decision:** Extract only the post-query capacity arithmetic (`computeCapacityStatus`), leave the
+personal/corporate capacity-pool divergence alone, and — on discovering `admin.classUtilisation`
+is actually broken, not just "differently defined" — document rather than fix it.
+
+**Context:** `refactoring-plan.md` P1-4 asked to "identify the legitimate business definition"
+of class fullness and "centralize it only if the existing implementations are semantically
+equivalent," having found four candidate definitions during discovery (`refactoring-candidates.md`
+#7): `classes.list` (booked-only), `admin.classUtilisation` (booked+attended, "for reporting"),
+`bookings.book` (booked-only, same table as `classes.list`), `corporateBookings.book` (booked-only,
+separate table).
+
+**Problem:** While writing a characterization test asserting `admin.classUtilisation` counts
+`attended` bookings as "3" for a class with 1 booked + 2 attended, the test failed with an actual
+value of "0" — not "a different but internally-consistent number," but unconditionally zero.
+Direct SQL inspection (`.toSQL()`) proved this is a genuine bug: the subquery's `${classes.id}`
+reference renders as an unqualified `"id"`, which SQL scoping resolves to the subquery's own
+`bookings.id` column instead of the intended outer `classes.id`, because — unlike `classes.list`'s
+otherwise-near-identical subquery, which joins `users` and therefore gets fully-qualified column
+references from Drizzle — this query has no join.
+
+**Options:**
+1. Treat the discovery as within P1-4's scope (it's about "capacity counting," after all) and fix
+   the subquery (e.g. add explicit table qualification, or a trivial join) as part of this pass.
+2. Extract only the pieces that are genuinely safe to unify (the post-query `spotsLeft`/`full`
+   arithmetic), leave the buggy query untouched, and document the bug thoroughly for a separate,
+   explicitly-authorized fix.
+
+**Chosen approach:** Option 2.
+
+**Reason:** This is a correctness bug fix, not a refactor — it changes the actual output of
+`/admin`'s utilisation panel from "always 0%" to "the real percentage," a visible product-behavior
+change. The task's non-negotiable rule scopes authorized behavior changes to "explicitly fixing a
+documented security defect"; this is a correctness defect, not a security one, and P1-4's own
+instructions say "if there are intentional differences, preserve them" — the appropriately
+cautious reading, given genuine uncertainty about whether 0%-always was ever intentional (it
+plainly wasn't, but the *product* implication of suddenly showing real numbers, e.g. to whoever
+already built expectations around a permanently-empty utilisation panel, is not this pass's call
+to make unilaterally). Matches the same reasoning already applied to the personal/corporate
+capacity-pool divergence and the kiosk-eligibility finding: document real, surprising findings;
+don't silently fix them into this refactor's diff.
+
+**Trade-offs:** The bug remains live in the app after this pass. `/admin`'s utilisation panel
+continues to show 0% for every class until someone explicitly authorizes and implements the fix
+(likely a one-line change: qualify the column, e.g. `sql\`... where ${bookings.classId} =
+${sql.raw('"classes"."id"')} ...\`` or simpler, add a join).
+
+**Behavior impact:** None from this decision itself — the bug's behavior (always 0) is unchanged,
+now merely documented and pinned down by a test instead of silently present.
+
+**Tests:** `src/server/routers/__tests__/classes.test.ts` — 4 tests: `classes.list` correctly
+reports `spotsLeft`/`full` for partial, full, and mixed-status (waitlisted/cancelled/attended
+excluded) scenarios via the new shared `computeCapacityStatus`; and one test explicitly asserting
+`admin.classUtilisation`'s actual current (buggy) output, with a full inline comment explaining
+the root cause, cross-checked against `classes.list`'s correct output for the same underlying
+data in the same test. All 46 tests (42 prior + 4 new) pass.
+
+**Rollback:** `computeCapacityStatus`'s extraction and wiring into `classes.ts` can be reverted
+independently of the `classUtilisation` finding, which involves no code change to revert.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 
