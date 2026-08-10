@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { formatDateTime } from "@/lib/format";
 
@@ -26,10 +26,19 @@ export function RescheduleModal({
 
   const utils = trpc.useUtils();
 
+  // Recomputed only when the modal transitions open/closed, not on every
+  // render — this component stays mounted for the dashboard's whole
+  // lifetime, so a plain useState initializer would freeze "now" at first
+  // mount instead of refreshing it each time the modal reopens. A fresh
+  // Date().toISOString() on every render instead (the original code) made
+  // this query's cache key unstable and caused a perpetual refetch loop,
+  // the same defect fixed on the Schedule page — see documents/baseline.md §8.
+  const fromTimestamp = useMemo(() => new Date().toISOString(), [isOpen]);
+
   // Get available classes with the same name
   const { data: availableClasses } = trpc.classes.list.useQuery(
     {
-      from: new Date().toISOString(),
+      from: fromTimestamp,
     },
     {
       enabled: isOpen,

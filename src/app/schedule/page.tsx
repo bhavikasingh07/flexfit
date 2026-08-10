@@ -1,14 +1,19 @@
 "use client";
 
+import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { formatDateTime } from "@/lib/format";
 
 export default function SchedulePage() {
   const utils = trpc.useUtils();
   const { data: user } = trpc.auth.me.useQuery();
-  const { data: classes, isLoading } = trpc.classes.list.useQuery({
-    from: new Date().toISOString(),
-  });
+  // Captured once per page visit, not recomputed every render — a fresh
+  // Date().toISOString() on every render made this query's input (and
+  // therefore its TanStack Query cache key) unstable, causing a perpetual
+  // refetch loop that never let the page leave its loading state. See
+  // documents/baseline.md §8.
+  const [from] = useState(() => new Date().toISOString());
+  const { data: classes, isLoading } = trpc.classes.list.useQuery({ from });
 
   const book = trpc.bookings.book.useMutation({
     onSuccess: async () => {

@@ -57,6 +57,79 @@ correct membership/booking summary, and confirmed `auth.logout` still deletes th
 
 ---
 
+**Decision:** Stabilize the `classes.list` query input by capturing the "now" timestamp once
+per meaningful UI event (page mount for Schedule, modal-open for RescheduleModal), not once
+globally and not on every render.
+
+**Context:** Discovery (`baseline.md` §8, `refactoring-candidates.md` #5) root-caused the
+"stuck on Loading schedule..." defect to `new Date().toISOString()` being computed inline as
+`useQuery`'s input on every render in `src/app/schedule/page.tsx:9-11` and
+`src/components/reschedule-modal.tsx:30-37`, producing a new TanStack Query cache key every
+render and a self-sustaining refetch loop.
+
+**Options:**
+1. Hardcode a fixed date (rejected immediately — explicitly forbidden by the implementation
+   instructions, and wrong: the feature's whole point is "classes from now onward").
+2. Module-level constant computed at import time (rejected — "now" would be frozen at server
+   startup / first bundle evaluation, not at the time a given user visits the page; also awkward
+   since it conflates all users' sessions).
+3. `useState(() => new Date().toISOString())` for the Schedule page, capturing "now" exactly
+   once when the page mounts.
+4. For the modal specifically: the same plain `useState` initializer — but `RescheduleModal` is
+   always mounted (rendered unconditionally by `DashboardPage`, visibility controlled by the
+   `isOpen` prop, not by mount/unmount), so a mount-time `useState` would freeze "now" at
+   dashboard-load time and go stale every time the modal is reopened later in a long session.
+5. For the modal: `useMemo(() => new Date().toISOString(), [isOpen])`, recomputing only when
+   `isOpen` flips, so each *opening* of the modal gets a fresh timestamp, stable for as long as
+   it stays open.
+
+**Chosen approach:** Option 3 for `src/app/schedule/page.tsx`, option 5 for
+`src/components/reschedule-modal.tsx`.
+
+**Reason:** Both preserve the feature's intended meaning ("classes from roughly now onward")
+while making the query input's *value* — not just its object reference — stable across
+re-renders, which is what TanStack Query's cache key derivation actually requires. The
+modal-specific choice (option 5 over option 4) matters because the modal is a long-lived,
+always-mounted component reused across many open/close cycles in one dashboard session; a
+mount-time-only capture would silently reintroduce a (much milder, but real) staleness issue —
+reopening the modal hours into a session would still request "classes from when the dashboard
+first loaded" rather than "classes from now."
+
+**Trade-offs:** Neither change introduces global state or a shared module; each is scoped to its
+own component, matching the instruction not to introduce unnecessary global state. The Schedule
+page's `from` value is now fixed for the lifetime of that page view — if a user leaves the tab
+open for many hours, `from` will drift further into the past relative to true "now," but this
+was already implicitly true in spirit (the page never re-fetches with a newer "from" on its own
+even in the original code, since the original bug's loop was accidental instability, not a
+deliberate polling design) and does not change what classes are shown (a fixed lower bound on
+`startsAt` can only ever include classes it already included, never incorrectly exclude a
+newly-added one before the user's next navigation/refetch trigger).
+
+**Behavior impact:** `classes.list`'s input shape, the API contract, ordering, and filtering are
+completely unchanged — only *when* the `from` value is computed changed (once per mount/open
+instead of every render). Loading/error/success states are unchanged in meaning; the fix's whole
+point is that the success state is now actually reachable and stays reached.
+
+**Tests:** No new automated test was added for this specific fix. A DOM/component-rendering test
+would be the direct regression guard for "does this query key stay stable across re-renders," but
+that requires a DOM testing library (jsdom/happy-dom) or React Testing Library, none of which are
+currently dependencies — introducing one was judged out of scope per the dependency policy and
+`documents/testing-strategy.md` §6, which already flagged this exact tradeoff during discovery.
+Verification instead relied on: (a) the guaranteed, documented semantics of `useState`'s lazy
+initializer (runs exactly once per component instance) and `useMemo`'s dependency array (recomputes
+only when a listed dependency changes) — not empirical behavior subject to doubt, but React's core
+contract; (b) confirming `tsc --noEmit` passes; (c) fetching `/schedule`'s server-rendered HTML
+directly and confirming a normal 200 response with the expected pre-hydration loading markup and
+no error overlay, proving the change didn't introduce a server-side crash. **Full browser
+DevTools Network-tab confirmation (opening `/schedule` and observing that request volume
+stabilizes at one request instead of climbing continuously) was not performed in this environment
+and remains a recommended manual verification step** — consistent with what was already flagged
+as unverified in `baseline.md` §10 during discovery, not a new gap introduced now.
+
+**Rollback:** `git revert` the single commit; purely client-side, no API or data contract change.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 

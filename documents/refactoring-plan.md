@@ -19,7 +19,7 @@ verification once implementation concludes.
 | Item | Status |
 |---|---|
 | P0-1: Fix `auth.me` passwordHash leak | ✅ Done |
-| P0-2: Fix Schedule/RescheduleModal unstable query-key | ⏳ In progress |
+| P0-2: Fix Schedule/RescheduleModal unstable query-key | ✅ Done |
 | P0-3: Booking/cancellation characterization tests | ⏳ Pending |
 | P1-1: Extract shared booking domain logic | ⏳ Pending |
 | P1-2: Transaction safety | ⏳ Pending |
