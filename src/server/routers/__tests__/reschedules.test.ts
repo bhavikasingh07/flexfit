@@ -192,3 +192,82 @@ describe("reschedules.reschedule", () => {
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 });
+
+describe("reschedules.validateReschedule", () => {
+  // Regression coverage for P1-7: this read-only query now shares
+  // validateRescheduleRequest with the reschedule mutation
+  // (src/server/domain/reschedule-validation.ts). These tests confirm the
+  // query's own response shape ({valid, reason} / {valid, targetIsFull})
+  // is preserved even though the underlying checks are no longer
+  // independently implemented.
+  let testDb: TestDb;
+
+  beforeEach(async () => {
+    testDb = await createTestDb();
+  });
+
+  afterEach(() => {
+    testDb.cleanup();
+  });
+
+  it("returns valid:true with targetIsFull for an eligible reschedule", async () => {
+    const user = await makeUser(testDb);
+    const plan = await makePlan(testDb);
+    await makeMembership(testDb, user.id, plan.id, { creditsRemaining: 10 });
+
+    const fromClass = await makeClass(testDb, { name: "Sunrise Yoga", capacity: 10, startsAt: isoDaysFromNow(3) });
+    const toClass = await makeClass(testDb, { name: "Sunrise Yoga", capacity: 10, startsAt: isoDaysFromNow(4) });
+
+    const caller = makeCaller(testDb, user);
+    const original = await caller.bookings.book({ classId: fromClass.id });
+
+    const result = await caller.reschedules.validateReschedule({
+      fromBookingId: original.id,
+      toClassId: toClass.id,
+    });
+
+    expect(result).toEqual({ valid: true, targetIsFull: false });
+  });
+
+  it("returns valid:false with a reason, matching the mutation's rejection, for the 4-hour cutoff", async () => {
+    const user = await makeUser(testDb);
+    const plan = await makePlan(testDb);
+    await makeMembership(testDb, user.id, plan.id, { creditsRemaining: 10 });
+
+    const fromClass = await makeClass(testDb, { name: "HIIT Circuit", capacity: 10, startsAt: isoHoursFromNow(2) });
+    const toClass = await makeClass(testDb, { name: "HIIT Circuit", capacity: 10, startsAt: isoDaysFromNow(3) });
+
+    const caller = makeCaller(testDb, user);
+    const original = await caller.bookings.book({ classId: fromClass.id });
+
+    const result = await caller.reschedules.validateReschedule({
+      fromBookingId: original.id,
+      toClassId: toClass.id,
+    });
+
+    expect(result.valid).toBe(false);
+    expect((result as { reason: string }).reason).toBe(
+      "You can only reschedule up to 4 hours before the class starts.",
+    );
+
+    // The mutation, given the exact same inputs, must reject for the same reason.
+    await expect(
+      caller.reschedules.reschedule({ fromBookingId: original.id, toClassId: toClass.id }),
+    ).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+      message: "You can only reschedule up to 4 hours before the class starts.",
+    });
+  });
+
+  it("returns valid:false without throwing for a booking that does not exist", async () => {
+    const user = await makeUser(testDb);
+    const caller = makeCaller(testDb, user);
+
+    const result = await caller.reschedules.validateReschedule({
+      fromBookingId: 999999,
+      toClassId: 1,
+    });
+
+    expect(result).toEqual({ valid: false, reason: "Booking not found." });
+  });
+});

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { eq, desc, sql } from "drizzle-orm";
 import {
   reschedules,
   bookings,
@@ -9,7 +9,7 @@ import {
 } from "@/db/schema";
 import { router, protectedProcedure } from "../trpc";
 import { FREE_RESCHEDULE_HOURS } from "../domain/policies";
-import { hoursUntil } from "../domain/booking-lifecycle";
+import { validateRescheduleRequest } from "../domain/reschedule-validation";
 
 // Re-exported for backwards compatibility — canonical home is now
 // ../domain/policies (see documents/refactoring-candidates.md #1 and #10).
@@ -30,173 +30,69 @@ export const reschedulesRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      // Get the original booking with its class details
-      const originalRow = await ctx.db
-        .select({
-          booking: bookings,
-          cls: classes,
-        })
-        .from(bookings)
-        .innerJoin(classes, eq(bookings.classId, classes.id))
-        .where(eq(bookings.id, input.fromBookingId))
-        .get();
-
-      if (!originalRow) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Booking not found.",
-        });
-      }
-
-      const originalBooking = originalRow.booking;
-      const originalClass = originalRow.cls;
-
-      // Verify ownership
-      if (originalBooking.userId !== ctx.user.id) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "You cannot reschedule this booking.",
-        });
-      }
-
-      // Verify booking is still active
-      if (originalBooking.status !== "booked" && originalBooking.status !== "waitlisted") {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This booking is no longer active.",
-        });
-      }
-
-      // Verify reschedule is allowed (within 4 hours of original class)
-      const hoursBeforeOriginal = hoursUntil(originalClass.startsAt);
-      if (hoursBeforeOriginal < FREE_RESCHEDULE_HOURS) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: `You can only reschedule up to ${FREE_RESCHEDULE_HOURS} hours before the class starts.`,
-        });
-      }
-
-      // Get target class
-      const targetClass = await ctx.db
-        .select()
-        .from(classes)
-        .where(eq(classes.id, input.toClassId))
-        .get();
-
-      if (!targetClass) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Target class not found.",
-        });
-      }
-
-      // Verify target class has the same name
-      if (targetClass.name !== originalClass.name) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "You can only reschedule to a class with the same name.",
-        });
-      }
-
-      // Verify target class is not the same class
-      if (targetClass.id === originalClass.id) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "You are already booked for this class.",
-        });
-      }
-
-      // Verify target class hasn't started
-      if (hoursUntil(targetClass.startsAt) <= 0) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This class has already started.",
-        });
-      }
-
-      // Verify target class is not cancelled
-      if (targetClass.cancelled) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "This class has been cancelled.",
-        });
-      }
-
-      // Check if user already has an active booking for this class
-      const existingBooking = await ctx.db
-        .select()
-        .from(bookings)
-        .where(
-          and(
-            eq(bookings.classId, targetClass.id),
-            eq(bookings.userId, ctx.user.id),
-            sql`${bookings.status} in ('booked', 'waitlisted')`,
-          ),
-        )
-        .get();
-
-      if (existingBooking) {
-        throw new TRPCError({
-          code: "CONFLICT",
-          message: "You already have an active booking for this class.",
-        });
-      }
-
-      // Check if target class is full
-      const [{ count }] = await ctx.db
-        .select({ count: sql<number>`count(*)` })
-        .from(bookings)
-        .where(
-          and(eq(bookings.classId, targetClass.id), eq(bookings.status, "booked")),
+      // Wrapped in a transaction for the same reason as bookings.book/cancel
+      // (see documents/refactoring-decisions.md, P1-2): the target-class
+      // capacity check and the resulting insert/cancel must be atomic.
+      return ctx.db.transaction(async (tx) => {
+        const result = await validateRescheduleRequest(
+          tx,
+          ctx.user.id,
+          input.fromBookingId,
+          input.toClassId,
         );
 
-      const targetIsFull = Number(count) >= targetClass.capacity;
+        if (!result.valid) {
+          throw new TRPCError({ code: result.code, message: result.reason });
+        }
 
-      // Get the membership to check for unlimited credits
-      const membership = originalBooking.membershipId
-        ? await ctx.db
-            .select()
-            .from(memberships)
-            .where(eq(memberships.id, originalBooking.membershipId))
-            .get()
-        : null;
+        const { originalBooking, originalClass, targetClass, targetIsFull } = result;
 
-      // Create the new booking (don't charge credits, they keep what they spent)
-      const newBooking = await ctx.db
-        .insert(bookings)
-        .values({
-          classId: targetClass.id,
+        // Get the membership to check for unlimited credits
+        const membership = originalBooking.membershipId
+          ? await tx
+              .select()
+              .from(memberships)
+              .where(eq(memberships.id, originalBooking.membershipId))
+              .get()
+          : null;
+
+        // Create the new booking (don't charge credits, they keep what they spent)
+        const newBooking = await tx
+          .insert(bookings)
+          .values({
+            classId: targetClass.id,
+            userId: ctx.user.id,
+            membershipId: originalBooking.membershipId,
+            status: targetIsFull ? "waitlisted" : "booked",
+            creditsUsed: originalBooking.creditsUsed, // Keep the same credits used
+          })
+          .returning()
+          .get();
+
+        // Cancel the original booking
+        await tx
+          .update(bookings)
+          .set({
+            status: "cancelled",
+            cancelledAt: new Date().toISOString(),
+          })
+          .where(eq(bookings.id, originalBooking.id));
+
+        // Record the reschedule
+        await tx.insert(reschedules).values({
           userId: ctx.user.id,
-          membershipId: originalBooking.membershipId,
-          status: targetIsFull ? "waitlisted" : "booked",
-          creditsUsed: originalBooking.creditsUsed, // Keep the same credits used
-        })
-        .returning()
-        .get();
+          fromBookingId: originalBooking.id,
+          toBookingId: newBooking.id,
+          fromClassId: originalClass.id,
+          toClassId: targetClass.id,
+        });
 
-      // Cancel the original booking
-      await ctx.db
-        .update(bookings)
-        .set({
-          status: "cancelled",
-          cancelledAt: new Date().toISOString(),
-        })
-        .where(eq(bookings.id, originalBooking.id));
-
-      // Record the reschedule
-      await ctx.db.insert(reschedules).values({
-        userId: ctx.user.id,
-        fromBookingId: originalBooking.id,
-        toBookingId: newBooking.id,
-        fromClassId: originalClass.id,
-        toClassId: targetClass.id,
+        return {
+          ok: true,
+          newBooking,
+          newStatus: targetIsFull ? "waitlisted" : "booked",
+        };
       });
-
-      return {
-        ok: true,
-        newBooking,
-        newStatus: targetIsFull ? "waitlisted" : "booked",
-      };
     }),
 
   history: protectedProcedure.query(async ({ ctx }) => {
@@ -240,125 +136,17 @@ export const reschedulesRouter = router({
       }),
     )
     .query(async ({ ctx, input }) => {
-      // Get the original booking with its class details
-      const originalRow = await ctx.db
-        .select({
-          booking: bookings,
-          cls: classes,
-        })
-        .from(bookings)
-        .innerJoin(classes, eq(bookings.classId, classes.id))
-        .where(eq(bookings.id, input.fromBookingId))
-        .get();
+      const result = await validateRescheduleRequest(
+        ctx.db,
+        ctx.user.id,
+        input.fromBookingId,
+        input.toClassId,
+      );
 
-      if (!originalRow) {
-        return { valid: false, reason: "Booking not found." };
+      if (!result.valid) {
+        return { valid: false, reason: result.reason };
       }
 
-      const originalBooking = originalRow.booking;
-      const originalClass = originalRow.cls;
-
-      // Verify ownership
-      if (originalBooking.userId !== ctx.user.id) {
-        return { valid: false, reason: "You cannot reschedule this booking." };
-      }
-
-      // Verify booking is still active
-      if (
-        originalBooking.status !== "booked" &&
-        originalBooking.status !== "waitlisted"
-      ) {
-        return {
-          valid: false,
-          reason: "This booking is no longer active.",
-        };
-      }
-
-      // Verify reschedule is allowed (within 4 hours of original class)
-      const hoursBeforeOriginal = hoursUntil(originalClass.startsAt);
-      if (hoursBeforeOriginal < FREE_RESCHEDULE_HOURS) {
-        return {
-          valid: false,
-          reason: `You can only reschedule up to ${FREE_RESCHEDULE_HOURS} hours before the class starts.`,
-        };
-      }
-
-      // Get target class
-      const targetClass = await ctx.db
-        .select()
-        .from(classes)
-        .where(eq(classes.id, input.toClassId))
-        .get();
-
-      if (!targetClass) {
-        return { valid: false, reason: "Target class not found." };
-      }
-
-      // Verify target class has the same name
-      if (targetClass.name !== originalClass.name) {
-        return {
-          valid: false,
-          reason: "You can only reschedule to a class with the same name.",
-        };
-      }
-
-      // Verify target class is not the same class
-      if (targetClass.id === originalClass.id) {
-        return {
-          valid: false,
-          reason: "You are already booked for this class.",
-        };
-      }
-
-      // Verify target class hasn't started
-      if (hoursUntil(targetClass.startsAt) <= 0) {
-        return {
-          valid: false,
-          reason: "This class has already started.",
-        };
-      }
-
-      // Verify target class is not cancelled
-      if (targetClass.cancelled) {
-        return {
-          valid: false,
-          reason: "This class has been cancelled.",
-        };
-      }
-
-      // Check if user already has an active booking for this class
-      const existingBooking = await ctx.db
-        .select()
-        .from(bookings)
-        .where(
-          and(
-            eq(bookings.classId, targetClass.id),
-            eq(bookings.userId, ctx.user.id),
-            sql`${bookings.status} in ('booked', 'waitlisted')`,
-          ),
-        )
-        .get();
-
-      if (existingBooking) {
-        return {
-          valid: false,
-          reason: "You already have an active booking for this class.",
-        };
-      }
-
-      // Check if target class is full
-      const [{ count }] = await ctx.db
-        .select({ count: sql<number>`count(*)` })
-        .from(bookings)
-        .where(
-          and(eq(bookings.classId, targetClass.id), eq(bookings.status, "booked")),
-        );
-
-      const targetIsFull = Number(count) >= targetClass.capacity;
-
-      return {
-        valid: true,
-        targetIsFull,
-      };
+      return { valid: true, targetIsFull: result.targetIsFull };
     }),
 });

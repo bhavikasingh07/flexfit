@@ -27,7 +27,7 @@ verification once implementation concludes.
 | P1-4: Unify capacity counting | ✅ Done — plus found a real pre-existing bug in `admin.classUtilisation` (always reports 0%), documented not fixed |
 | P1-5: Split `admin.ts` God router | ✅ Done |
 | P1-6: Shared `RequireRole` frontend component | ✅ Done (scoped to the 3 pages with real duplication) |
-| P1-7: Deduplicate reschedule validation | ⏳ Pending |
+| P1-7: Deduplicate reschedule validation | ✅ Done |
 | P1-8: Frontend component extraction | ⏳ Pending |
 | P2: Optional cleanup | ⏳ Pending |
 
@@ -298,6 +298,12 @@ single-process, low-concurrency seed/demo usage.
 - **Tests required:** the P1 reschedule test suite from `testing-strategy.md` §4 item 5, run
   against both entry points.
 - **Rollback strategy:** single-commit revert.
+
+**Status: IMPLEMENTED — done as part of P1-7, ahead of the P2 pass.** `validateReschedule` was
+confirmed to have no frontend consumer (grepped), but was kept (not deleted) per the task's
+"confirm before altering an API contract" instruction, and deduplicated via
+`src/server/domain/reschedule-validation.ts`. See the P1-7 entry in
+`documents/refactoring-decisions.md` for full detail.
 
 ---
 

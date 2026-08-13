@@ -568,6 +568,74 @@ every response was `200` with no error overlay in the server-rendered HTML.
 
 ---
 
+**Decision:** Deduplicate `reschedules.reschedule`/`validateReschedule` via one shared
+`validateRescheduleRequest` function that returns a discriminated result (`{valid:true, ...data}`
+or `{valid:false, code, reason}`), rather than deleting the unused `validateReschedule` query or
+leaving the ~90%-duplicated logic in place; also wrapped `reschedule`'s writes in a transaction
+while restructuring it.
+
+**Context:** `refactoring-plan.md` P1-7, following on from the discovery-phase finding
+(`refactoring-candidates.md`, reschedules.ts entry) that `reschedule` (mutation) and
+`validateReschedule` (query) independently re-implement the same 10-step validation sequence —
+one throwing `TRPCError`s, the other returning `{valid, reason}`. A grep confirmed
+`validateReschedule` has **zero** frontend call sites (only its own definition matches
+`grep -r validateReschedule src`) — the same "possibly dead code" flag discovery left
+unconfirmed.
+
+**Options:**
+1. Delete `validateReschedule` outright, since nothing in this codebase's frontend calls it —
+   this would eliminate the duplication entirely (one implementation, not two).
+2. Extract the shared validation into one function both procedures call, keeping both public API
+   surfaces.
+
+**Chosen approach:** Option 2.
+
+**Reason:** `validateReschedule` being unused by the *current frontend* is not the same as it
+being safe to delete — it's still a live, callable, exported procedure in the API contract (as
+this whole implementation session has repeatedly relied on calling arbitrary procedures directly
+via HTTP for verification, so "unused by the bundled frontend" plainly doesn't mean
+"unreachable"). Removing a procedure is exactly the kind of "deliberately alter an existing API
+contract" action the task's instructions require stopping to confirm before doing — so it was not
+done unilaterally. Deduplicating without removing anything satisfies P1-7 fully without touching
+that boundary.
+
+**Implementation:** `src/server/domain/reschedule-validation.ts` exports
+`validateRescheduleRequest(db, userId, fromBookingId, toClassId)`, replicating all 10 checks in
+their original order with their original messages verbatim, returning either a
+`RescheduleValidationSuccess` (carrying the already-fetched `originalBooking`, `originalClass`,
+`targetClass`, `targetIsFull` — needed by the mutation to actually perform the reschedule) or a
+`RescheduleValidationFailure` (`code` + `reason`). `reschedule` throws
+`new TRPCError({ code: result.code, message: result.reason })` on failure — reproducing the exact
+original error codes (`NOT_FOUND`/`FORBIDDEN`/`BAD_REQUEST`/`CONFLICT`) per check.
+`validateReschedule` returns `{ valid: false, reason: result.reason }` or
+`{ valid: true, targetIsFull: result.targetIsFull }`, matching its original response shape
+exactly (callers of this query never saw a `code` field, so it's correctly omitted from its
+output). Also wrapped `reschedule`'s post-validation writes in `ctx.db.transaction(...)`, using
+the same reasoning already documented for P1-2 (`bookings.book`/`cancel`,
+`corporateBookings.book`/`cancel`) — `reschedule` has the identical capacity-check-then-insert
+race shape and was already being restructured in this change, making it low-incremental-cost to
+close the same gap here rather than leave it as a known-but-unaddressed loose end.
+
+**Trade-offs:** None identified for the deduplication itself. The incidental transaction wrap
+carries the same (already-accepted) trade-off as P1-2: no true concurrent-request test exists to
+empirically prove the race is closed, relying instead on SQLite's writer-serialization guarantee.
+
+**Behavior impact:** None. Every check, order, message, and error code is preserved exactly —
+verified by running the full pre-existing 46-test suite unchanged against the refactored code
+(all pass) before adding any new tests.
+
+**Tests:** Added 3 new tests directly exercising `validateReschedule` (previously only
+`reschedule`, the mutation, had direct coverage): valid-request shape, a rejection reason that's
+cross-checked against the mutation's rejection for the *same* inputs (proving the shared function
+truly is shared, not two functions that happen to agree today), and a not-found case proving the
+query never throws (returns `{valid:false}` instead, exactly as before). 49 tests total (46 prior
++ 3 new), all passing.
+
+**Rollback:** `git revert` the single commit; reverts `reschedules.ts` and removes the new domain
+file together. No schema or data changes.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 
