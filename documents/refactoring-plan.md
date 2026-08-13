@@ -29,7 +29,7 @@ verification once implementation concludes.
 | P1-6: Shared `RequireRole` frontend component | ✅ Done (scoped to the 3 pages with real duplication) |
 | P1-7: Deduplicate reschedule validation | ✅ Done |
 | P1-8: Frontend component extraction | ✅ Done |
-| P2: Optional cleanup | ⏳ Pending |
+| P2: Optional cleanup | ✅ Reviewed — all three original P2 items were already addressed as part of P1-6/P1-7/P1-8; no further low-risk, high-value candidates identified for this pass |
 
 ---
 
@@ -278,6 +278,11 @@ single-process, low-concurrency seed/demo usage.
   consolidation is pursued.
 - **Rollback strategy:** revert independently; the two steps (extraction vs. consolidation) are
   separately revertible if done as separate commits.
+
+**Status: extraction step IMPLEMENTED (P1-8).** Query consolidation deliberately **not**
+pursued — it's a genuine server-response-shape design choice (changing what
+`trainers.upcomingClasses` returns), not a mechanical refactor, and remains available as a future,
+separately-scoped improvement.
 
 ### P2-3: Duplicate `reschedules.validateReschedule` logic vs. `reschedules.reschedule`
 
