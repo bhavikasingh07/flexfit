@@ -28,7 +28,7 @@ verification once implementation concludes.
 | P1-5: Split `admin.ts` God router | ✅ Done |
 | P1-6: Shared `RequireRole` frontend component | ✅ Done (scoped to the 3 pages with real duplication) |
 | P1-7: Deduplicate reschedule validation | ✅ Done |
-| P1-8: Frontend component extraction | ⏳ Pending |
+| P1-8: Frontend component extraction | ✅ Done |
 | P2: Optional cleanup | ⏳ Pending |
 
 ---

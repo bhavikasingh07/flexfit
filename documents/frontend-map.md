@@ -253,11 +253,17 @@ show. See `documents/refactoring-decisions.md` for the full reasoning.
 
 ## Components doing too much (summary)
 
-1. `src/app/admin/companies/[id]/page.tsx` — four mutations, four toggle states, three UI regions,
-   `any`-typed row data (see above).
-2. `src/app/trainer/schedule/page.tsx` — locally-defined `ClassCard` sub-component issuing 2 extra
-   queries per rendered row (N+1-shaped from the frontend's perspective, not just the backend's).
+1. ~~`src/app/admin/companies/[id]/page.tsx` — four mutations, four toggle states, three UI
+   regions, `any`-typed row data.~~ **Resolved (P1-8):** split into `TopUpForm`, `AddMemberForm`,
+   `LinkedMembersList`, `RecentBookingsList` (`src/components/companies/`), page reduced from 255
+   to ~95 lines, no more `any`.
+2. ~~`src/app/trainer/schedule/page.tsx` — locally-defined `ClassCard` sub-component.~~
+   **Resolved (P1-8):** extracted to `src/components/ClassCard.tsx`. The underlying N+1-shaped
+   per-row query fan-out (2 extra queries per rendered class) was deliberately left as-is — see
+   `documents/refactoring-decisions.md` — folding those into `trainers.upcomingClasses`'s own
+   response is a separate, larger change.
 3. `src/app/dashboard/page.tsx` — three distinct concerns in one file (membership summary,
-   bookings + actions, reschedule history), no sub-components beyond the modal.
+   bookings + actions, reschedule history), no sub-components beyond the modal. **Not addressed**
+   — lower priority than the other two, not in the P1-8 scope for this pass.
 
 No other page exceeds ~120 lines or mixes more than one clear concern.

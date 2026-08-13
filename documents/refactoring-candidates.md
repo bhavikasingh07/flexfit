@@ -358,6 +358,13 @@ probe of every procedure against the running dev server.
 - **Verification strategy:** visual/manual comparison of the page before and after (same DOM
   structure, same behavior), plus `tsc --noEmit` passing with the `any`s removed.
 
+**Status: IMPLEMENTED (P1-8), grouping revised from the original proposal.** Split into
+`TopUpForm`, `AddMemberForm`, `LinkedMembersList`, `RecentBookingsList` (`src/components/companies/`)
+— four smaller components mapping 1:1 to the page's existing JSX blocks, rather than the three
+larger tile+content "panels" originally proposed, to avoid any risk of changing the stat-tile grid
+layout (see `documents/refactoring-decisions.md` for the full reasoning). All `any` usages
+removed, typed via `inferRouterOutputs<AppRouter>`. Page reduced from 255 to ~95 lines.
+
 ---
 
 ## #10 — Scattered free-window/credit constants with no single discoverable home

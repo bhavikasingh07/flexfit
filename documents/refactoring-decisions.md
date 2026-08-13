@@ -636,6 +636,67 @@ file together. No schema or data changes.
 
 ---
 
+**Decision:** Extract `ClassCard` verbatim to its own file; decompose the 255-line company detail
+page into four small, individually-typed components (`TopUpForm`, `AddMemberForm`,
+`LinkedMembersList`, `RecentBookingsList`) rather than the three larger "panels" originally
+sketched, and derive their prop types via `inferRouterOutputs<AppRouter>` rather than
+`ReturnType<typeof trpc....useQuery>`.
+
+**Context:** `refactoring-plan.md` P1-8 (frontend-map.md's "components doing too much" finding):
+`trainer/schedule/page.tsx` defined `ClassCard` inline; `admin/companies/[id]/page.tsx` mixed four
+mutations, four toggle states, three UI regions, and `any`-typed row callbacks in one 255-line
+file.
+
+**Options for the company detail page split:**
+1. Three panels (`CreditPoolPanel`, `LinkedMembersPanel`, `RecentBookingsPanel`), each owning both
+   its stat tile and its conditional form/list together, as originally sketched in
+   `refactoring-candidates.md` #9.
+2. Extract each existing JSX block (top-up form, add-member form, linked-members list,
+   recent-bookings list) verbatim into its own component, leaving the two-tile stat row and page
+   shell in the parent exactly as they were.
+
+**Chosen approach:** Option 2.
+
+**Reason:** The original page renders its two stat tiles side-by-side in one grid row, with the
+forms appearing full-width *below* both tiles — not grouped per-tile. Option 1 would require each
+panel to own both its tile and its form together, which either breaks the tile row's grid layout
+or requires an awkward two-part render per panel (tile in one place, form rendered elsewhere via
+the same component) — either risks a visible layout change, which the task's instructions
+explicitly warn against ("do not change visual design unnecessarily"). Option 2 moves the exact
+same JSX subtrees into their own files with zero DOM restructuring, verified by keeping the page's
+render order and conditionals identical to before.
+
+**Type derivation:** The first attempt used `NonNullable<ReturnType<typeof trpc.foo.useQuery>["data"]>`
+to derive prop types from the already-typed parent query, avoiding an extra import — this failed
+to typecheck (`ReturnType` on an overloaded/generic hook without invoking it resolved to `{}`).
+Switched to the standard tRPC pattern, `inferRouterOutputs<AppRouter>["router"]["procedure"]`,
+which resolved correctly on the first retry.
+
+**Callback precision:** The original top-up form's Cancel button closed the form without
+refetching, while a successful top-up closed the form *and* refetched. `TopUpForm` was given two
+separate callback props (`onSuccess`, `onCancel`) rather than one combined `onDone`, specifically
+to preserve this distinction — an earlier draft with a single callback would have triggered an
+unnecessary (harmless, but not identical) refetch on cancel.
+
+**Trade-offs:** None identified. `ClassCard`'s known N+1-shaped per-row query fan-out
+(`documents/frontend-map.md`) was left exactly as-is — folding those two queries into
+`trainers.upcomingClasses`'s own response is a separate, larger server-response-shape change, not
+attempted here.
+
+**Behavior impact:** None. Verified via `tsc --noEmit`, the full 49-test suite (server-side,
+unaffected by this frontend-only change), and live HTTP checks of `/trainer/schedule` (as both an
+authorized trainer and a denied admin, exercising `ClassCard`) and `/admin/companies/[id]` (for a
+real seeded company, exercising all four extracted components) — all returned `200` with no error
+overlay.
+
+**Tests:** No new automated tests (no component-rendering infrastructure in this project, per
+`documents/testing-strategy.md` §6, same reasoning as P1-6). Verified via typecheck + full
+existing suite + live route checks as above.
+
+**Rollback:** `git revert` the single commit; purely client-side, no API or data contract change.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 
