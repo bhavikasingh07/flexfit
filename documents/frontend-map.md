@@ -245,6 +245,12 @@ noticeably different (and sometimes confusing) experience depending on which adm
 happen to visit directly. A single shared `<RequireRole role="admin">` wrapper would remove the
 duplication and the inconsistency in one move — flagged in `refactoring-candidates.md`.
 
+**Status: IMPLEMENTED (P1-6).** `src/components/RequireRole.tsx` now backs `kiosk/page.tsx`,
+`admin/attendance/page.tsx`, and `trainer/schedule/page.tsx` — the three pages that had genuine
+duplication. The 4 pages with no prior client-side gate were deliberately left as-is; adding one
+would be new behavior, not deduplication, and needs a product decision about what they should
+show. See `documents/refactoring-decisions.md` for the full reasoning.
+
 ## Components doing too much (summary)
 
 1. `src/app/admin/companies/[id]/page.tsx` — four mutations, four toggle states, three UI regions,

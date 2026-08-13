@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { formatDateTime } from "@/lib/format";
+import { RequireRole } from "@/components/RequireRole";
 
 function ClassCard({ classId, className, startsAt, room, durationMin, cancelled }: { classId: number; className: string; startsAt: string; room: string; durationMin: number; cancelled: boolean }) {
   const { data: roster, isLoading: rosterLoading } = trpc.bookings.rosterFor.useQuery({ classId });
@@ -76,10 +77,6 @@ export default function TrainerSchedulePage() {
     },
   });
 
-  if (user?.role !== "trainer") {
-    return <p className="muted">Access denied. Trainers only.</p>;
-  }
-
   const isLoading = classesLoading || availLoading;
 
   const handleEditDay = (day: number) => {
@@ -102,13 +99,15 @@ export default function TrainerSchedulePage() {
     removeAvailability.mutate({ dayOfWeek: day });
   };
 
-  if (isLoading) return <p className="muted">Loading...</p>;
-
   const availabilityMap = new Map(
     availability?.map((a) => [a.dayOfWeek, a]) || [],
   );
 
   return (
+    <RequireRole user={user} role="trainer" message="Access denied. Trainers only.">
+    {isLoading ? (
+      <p className="muted">Loading...</p>
+    ) : (
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Trainer Schedule</h1>
@@ -226,5 +225,7 @@ export default function TrainerSchedulePage() {
         </div>
       </section>
     </div>
+    )}
+    </RequireRole>
   );
 }

@@ -498,6 +498,76 @@ verification level for a file-reorganization change.
 
 ---
 
+**Decision:** Extract `RequireRole` as a presentational-only component (takes `user` as a prop,
+does not query `auth.me` itself), applied only to the three pages that already had duplicated
+inline role-gate logic — not retrofitted onto the five admin pages that never had a client-side
+gate.
+
+**Context:** `refactoring-plan.md` P1-6 / `frontend-map.md`'s "Repeated role-gate pattern" finding:
+`kiosk/page.tsx`, `admin/attendance/page.tsx`, and `trainer/schedule/page.tsx` each duplicated an
+`if (user?.role !== "X") return <p>Access denied...</p>;` block with slightly different wording;
+five other admin pages (`reports`, `companies`, `companies/[id]`, `announcements`, and the main
+`/admin` dashboard) have no equivalent client-side check at all, relying entirely on the server
+procedure tier to reject unauthorized queries.
+
+**Options:**
+1. Have `RequireRole` do its own `trpc.auth.me.useQuery()` internally, so pages can drop their own
+   call to it.
+2. Have `RequireRole` take the already-fetched `user` as a prop, adding no data-fetching of its
+   own.
+3. Apply the extracted component only to the 3 pages with pre-existing duplicated logic.
+4. Also add `RequireRole` to the 5 pages that currently have no client-side gate, for consistency.
+
+**Chosen approach:** Option 2 (prop-based, no internal query) + Option 3 (scope limited to the 3
+pages with genuine duplication).
+
+**Reason:** Option 1 would add a second `auth.me` call site's worth of *conceptual* data-fetching
+responsibility to a component whose job is presentation, and — while React Query would likely
+dedupe it against each page's own existing call in practice — Option 2 has zero chance of any
+duplicate-request behavior change, which is the safer choice for a change with no correctness
+upside either way. On scope: Option 4 would change what unauthorized visitors currently see on 5
+pages that have never shown a friendly "Access denied" message (they show a loading state that
+resolves to nothing, or a raw `error.message`) — that is a new client-side behavior, not a
+deduplication of existing behavior, and the task's instructions for this exact item said "Do not
+move authorization responsibility to the client" and (elsewhere) to preserve existing behavior
+unless explicitly authorized. Extracting the shared component for genuinely duplicated logic
+(Option 3) satisfies P1-6's stated goal without that scope creep.
+
+**Trade-offs:** The inconsistency `frontend-map.md` originally flagged (some admin pages show a
+friendly denial message, others don't) still exists after this change — only *reduced* from "3
+independently-worded duplicates + 5 pages with nothing" to "1 shared component used by 3 pages +
+5 pages with nothing." Closing that fully is a legitimate follow-up but requires a product decision
+about what the other 5 pages should show, which is out of scope here.
+
+**Behavior impact:** None for the 3 updated pages — same role check, same conditions, same
+messages (preserved verbatim as the `message` prop), just centralized. Verified the check
+*ordering* was preserved exactly where a second early-return existed alongside the role gate: in
+the original `admin/attendance/page.tsx` and `trainer/schedule/page.tsx`, the role check ran
+strictly before the loading check; the refactored version nests the loading check inside
+`RequireRole`'s children so it's still only evaluated after the role check passes, matching the
+original sequence precisely (confirmed by re-reading both files side by side before and after).
+
+**Operational note:** while live-verifying these pages against the running dev server, the server
+(already running for ~1.5 hours across this whole session, PID had drifted from 17664 to 7164 at
+some point without my initiating it) was found serving 404s for routes unrelated to this change
+(`/schedule`, unedited since P0-2). This pointed to dev-server/webpack HMR staleness, not a code
+defect — confirmed by `tsc --noEmit` passing clean and `/` still resolving normally. Restarted the
+dev server (`taskkill` the stale process, cleared `.next`, fresh `pnpm dev`) rather than debug a
+transient tooling state; this is exactly the kind of dev-server restart the task's Final
+Verification instructions anticipate ("restart dev server if needed"), done here slightly ahead of
+the final pass because it was blocking this step's live verification. Not run concurrently with
+any build. All routes resolved correctly (200, no error overlay) after the restart.
+
+**Tests:** No new automated tests (frontend-only, no test infrastructure for component rendering
+in this project — see `documents/testing-strategy.md` §6 for why that's out of scope). Verified
+via `tsc --noEmit`, the full 46-test suite (unaffected, confirms no accidental logic coupling),
+and live HTTP checks of all 3 pages across unauthenticated/admin/trainer sessions post-restart —
+every response was `200` with no error overlay in the server-rendered HTML.
+
+**Rollback:** `git revert` the single commit; purely client-side, no API or data contract change.
+
+---
+
 **Decision:** Diagnose the Schedule page defect via direct HTTP probing of the running dev server,
 not by adding temporary logging/instrumentation to the source.
 

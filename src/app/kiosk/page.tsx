@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { formatDateTime } from "@/lib/format";
+import { RequireRole } from "@/components/RequireRole";
 
 export default function KioskPage() {
   const { data: user } = trpc.auth.me.useQuery();
@@ -43,10 +44,6 @@ export default function KioskPage() {
     },
   });
 
-  if (user?.role !== "admin" && user?.role !== "trainer") {
-    return <p className="muted">Access denied. Staff only.</p>;
-  }
-
   const isMembershipExpired = memberDetails.data && memberDetails.data.memberships && memberDetails.data.memberships.length > 0
     ? new Date(memberDetails.data.memberships[0].endDate) < new Date()
     : false;
@@ -54,6 +51,7 @@ export default function KioskPage() {
   const hasNoCredits = memberDetails.data?.memberships?.[0]?.creditsRemaining === 0;
 
   return (
+    <RequireRole user={user} role={["admin", "trainer"]} message="Access denied. Staff only.">
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Check-in Kiosk</h1>
@@ -178,5 +176,6 @@ export default function KioskPage() {
         </section>
       )}
     </div>
+    </RequireRole>
   );
 }

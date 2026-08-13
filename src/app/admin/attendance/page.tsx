@@ -2,6 +2,7 @@
 
 import { trpc } from "@/lib/trpc";
 import { formatDate, formatDateTime } from "@/lib/format";
+import { RequireRole } from "@/components/RequireRole";
 
 export default function AdminAttendancePage() {
   const { data: user } = trpc.auth.me.useQuery();
@@ -14,15 +15,13 @@ export default function AdminAttendancePage() {
 
   const isLoading = checkinsLoading || trainersLoading || noShowLoading;
 
-  if (user?.role !== "admin") {
-    return <p className="muted">Access denied. Admins only.</p>;
-  }
-
-  if (isLoading) return <p className="muted">Loading attendance data...</p>;
-
   const totalCheckins = (checkinsPerDay || []).reduce((sum, row) => sum + row.count, 0);
 
   return (
+    <RequireRole user={user} role="admin" message="Access denied. Admins only.">
+    {isLoading ? (
+      <p className="muted">Loading attendance data...</p>
+    ) : (
     <div className="space-y-8">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Attendance</h1>
@@ -112,5 +111,7 @@ export default function AdminAttendancePage() {
         )}
       </section>
     </div>
+    )}
+    </RequireRole>
   );
 }
